@@ -228,8 +228,9 @@ how fast each product is used.
 Warehouse → Store orders → **Forecast**: what each store is expected to order next, learned from
 the sales orders made to it (the last 26 weeks, as soon as they're in Unleashed). **Only admins
 see it**: the button isn't shown to anyone else, the page refuses them, and a draft made from it
-is empty for them. Nothing is stored or trained ahead: every look reads the orders again, so each
-new order teaches it.
+is empty for them. **Two forecasts run side by side** and are checked against the same orders, so
+it shows which to trust for each store: **the rules** (below; fixed arithmetic, nothing stored:
+every look reads the orders again) and **the trained model** (further down).
 
 - **When**: the days of the week a store's orders are usually made on (those with at least half
   as many orders as its busiest day, over 12 weeks) and how far apart they are give the day the
@@ -243,11 +244,38 @@ new order teaches it.
   matched (a product missed, or one expected that wasn't ordered, counts wholly against it).
   When it stays high, the store's orders can be drafted from the forecast instead of waiting for
   its request.
-- **Draft a sales order from this** opens a new sales order to the store with the expected
-  products and quantities, each line saying what it's from. Nothing is made until it's saved.
+- **Draft from the rules** / **Draft from the trained model** opens a new sales order to the store
+  with that forecast's products and quantities, each line saying what it's from. The one that's
+  been more right for the store is the highlighted button. Nothing is made until it's saved.
 
 It needs at least 4 orders to a store before it says anything. A store is an Unleashed customer
 ticked as a store under Settings → COGS.
+
+**The trained model** (`forecast_ml.py`) is fitted to the data rather than fixed: its weights are
+worked out from every past order of every store (up to 78 weeks back), so it can pick up what
+the rules have no place for, like "a longer gap since the last order means more milk but the same
+cups", or a product ordered more at one time of year. It's two small models trained on one row
+for each product on each past order:
+
+- **Whether** a product is on the order: a logistic regression on how often it's been on the last
+  5, 10 and 20 orders and on orders made that weekday, how many orders since it last was against
+  how far apart it usually comes, whether the rules call it due, the gap since the store's last
+  order (and whether this product has gone with long gaps before), how long since it was last
+  ordered, its trend, the day of the week and the time of year. The page shows how sure it is of
+  each product, and expects one when it's sure enough (the line that got the most of the past
+  orders right, between 30% and 65%).
+- **How much** when it is: a ridge regression on where the size falls in the product's own range
+  (so a product always ordered in 5s stays at 5), given its last sizes, its size that weekday, the
+  gap and how much this product's size has followed the gap before, the trend, the weekday and
+  the time of year.
+
+It trains on all the stores together, takes a second or two, and is **trained again whenever
+there's an order it hasn't seen** (when the page is next opened); it's kept in the database
+between (`forecast_models`). Its score is measured like the rules', on the same orders, and
+honestly: for each of a store's last 8 orders it's trained only on orders made before that day.
+*What the trained model goes by* lists what weighs most in it. It needs 150 product lines on past
+orders (40 of them ordered) before it trains, and `numpy` (in requirements.txt); without either,
+the rules carry on alone and the page says why.
 
 ## Batches: expiry and trace
 
@@ -1061,7 +1089,8 @@ unleashedaccess/
 ├── store_orders.py     # store par levels and requests; store_order_pages.py: their pages
 ├── attention.py        # what needs attention, by role: the page and the morning email
 ├── reorder.py          # vendor delivery schedules and the reorder plan (when and how much to order)
-├── forecast.py         # what each store will order next, from its sales orders (admins only)
+├── forecast.py         # what each store will order next, from its sales orders (admins only): the rules
+├── forecast_ml.py      # ... and the trained model beside them (logistic + ridge regression, numpy)
 ├── reorder_pages.py    # their pages: reorder plan, delivery schedules, store forecast
 ├── waste.py            # the waste log kept beside the adjustments it posts
 ├── vendor_email.py     # vendors that take purchase orders by email; the email and its PDF; sending (Microsoft 365 or SMTP)

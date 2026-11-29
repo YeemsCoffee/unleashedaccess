@@ -202,5 +202,86 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual((few["enough"], few["lines"], few["next_date"]), (False, [], None))
 
 
+try:
+    import numpy  # noqa: F401
+    import forecast_ml
+except ImportError:  # the trained model is optional
+    forecast_ml = None
+
+
+@unittest.skipIf(forecast_ml is None, "numpy isn't installed")
+class TrainedForecastTests(unittest.TestCase):
+    """The trained model beside the rules: it has to learn what the rules have no place for."""
+
+    def _stores(self, orders=110):
+        """Two stores whose orders depend on the gap since the last one, which the rules don't
+        look at: milk is 3 for each day since the last order, and cake is only ordered after a
+        week or more."""
+        import random
+        stores = {}
+        for name, seed in (("A", 7), ("B", 11)):
+            rng, day, found = random.Random(seed), MON - dt.timedelta(days=500), []
+            for i in range(orders):
+                gap = rng.choice([2, 2, 3, 3, 7, 8])
+                day += dt.timedelta(days=gap)
+                lines = {"MILK": 3 * gap, "CUPS": 5}
+                if gap >= 7:
+                    lines["CAKE"] = 2
+                found.append({"date": day, "numbers": [f"{name}-{i}"], "lines": lines, "names": {c: c.title() for c in lines}})
+            stores[name] = found
+        return stores
+
+    def test_it_learns_what_the_gap_since_the_last_order_means(self):
+        stores = self._stores()
+        found = forecast_ml.train(stores)
+        self.assertGreater(found["rows"], 500)
+        for name, orders in stores.items():
+            rules = forecast.checked(orders)
+            by_rules = sum(c["score"] for c in rules) / len(rules)
+            self.assertEqual(len(found["checked"][name]), forecast.CHECKED_ORDERS)
+            self.assertGreater(found["accuracy"][name], 0.85)
+            self.assertGreater(found["accuracy"][name], by_rules + 0.1)
+        # Asked about an order a week after the last: cake, and a week's milk. Two days after: neither.
+        last = stores["A"][-1]["date"]
+        week = {a["product_code"]: a for a in forecast_ml.answer(found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=7)))}
+        soon = {a["product_code"]: a for a in forecast_ml.answer(found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=2)))}
+        self.assertEqual((week["CAKE"]["qty"], soon["CAKE"]["qty"]), (2.0, 0.0))
+        self.assertGreater(week["CAKE"]["chance"], 0.8)
+        self.assertLess(soon["CAKE"]["chance"], 0.2)
+        self.assertTrue(18 <= week["MILK"]["qty"] <= 24 and 5 <= soon["MILK"]["qty"] <= 8, (week["MILK"], soon["MILK"]))
+        self.assertEqual((week["CUPS"]["qty"], soon["CUPS"]["qty"]), (5.0, 5.0))
+        self.assertIn("a long gap since the store's last order", [l["label"] for l in found["learned"]])
+
+    def test_each_check_is_trained_only_on_orders_before_it(self):
+        stores = self._stores(60)
+        rows = forecast_ml.training_rows(stores)
+        seen = []
+        real_fit = forecast_ml.fit
+
+        def watched(given):
+            seen.append(max(r["date"] for r in given))
+            return real_fit(given)
+
+        forecast_ml.fit = watched
+        try:
+            past = forecast_ml.checked(rows, stores, count=3)
+        finally:
+            forecast_ml.fit = real_fit
+        days = sorted({c["date"] for found in past.values() for c in found})
+        self.assertEqual(len(days), len(seen))
+        for newest, day in zip(sorted(seen), days):
+            self.assertLess(newest, day)
+
+    def test_too_little_to_train_on_says_so_and_a_new_order_changes_the_mark(self):
+        stores = self._stores(12)
+        with self.assertRaises(forecast_ml.NotTrained) as raised:
+            forecast_ml.train({"A": stores["A"][:8]})
+        self.assertIn("Still gathering", str(raised.exception))
+        mark = forecast_ml.fingerprint(stores)
+        self.assertEqual(mark, forecast_ml.fingerprint({"B": stores["B"], "A": stores["A"]}))
+        self.assertNotEqual(mark, forecast_ml.fingerprint({"A": stores["A"][:-1], "B": stores["B"]}))
+        self.assertEqual(forecast_ml.product_rows(stores["A"][:3], MON), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import datetime as dt
 from flask import abort, current_app, flash, redirect, render_template, request, url_for
 
 import forecast
+import forecast_ml
 import reorder
 from dashboard import _ext, _person, admin_only, bp, is_admin, reports
 from unleashed.client import UnleashedError
@@ -106,49 +107,98 @@ def vendor_schedule(code):
 # ---------------------------------------------------------------- store forecast (admins only)
 
 def store_forecasts(only=None):
-    """[{"code", "name", **forecast.store_forecast()}] for the stores (Settings -> COGS), or `only`."""
+    """([{"code", "name", **forecast.store_forecast(), "trained": {...} or None, "combined": [...],
+    "better": "rules" | "trained" | None}] for the stores (Settings -> COGS) or just `only`, and
+    the trained model: {"rows", "orders", ..., "problem": why there isn't one, or None}).
+
+    Two forecasts side by side: the rules (forecast.py) and the trained model (forecast_ml.py).
+    "combined": every product either expects on the next order, [{"product_code", "description",
+    "rules", "trained", "chance", **the rules' facts about it}]."""
     r = reports()
     today = r.today
     names = {c.get("CustomerCode"): c.get("CustomerName") or c.get("CustomerCode") for c in r.customers()}
-    found = []
+    sales, history = {}, {}
     for code in r.cogs_settings()["stores"]:
+        orders = r.sales_orders(today - dt.timedelta(weeks=forecast_ml.TRAIN_WEEKS), today, customer=code)
+        sales[code] = [o for o in orders if o["customer_code"] == code]
+        history[code] = [o for o in forecast.store_orders(sales[code]) if o["date"] <= today]
+    model = {"problem": None}
+    try:
+        model.update(current_app.extensions["forecast_models"].current(history))
+    except forecast_ml.NotTrained as e:
+        model["problem"] = str(e)
+    except Exception as e:  # noqa: BLE001 (the rules carry on alone)
+        current_app.logger.warning("The trained store forecast failed: %s", e)
+        model["problem"] = "The trained model couldn't be worked out this time; the rules below are unaffected."
+    found = []
+    for code in sales:
         if only and code != only:
             continue
-        orders = r.sales_orders(today - dt.timedelta(weeks=forecast.HISTORY_WEEKS), today, customer=code)
-        found.append({"code": code, "name": names.get(code, code),
-                      **forecast.store_forecast([o for o in orders if o["customer_code"] == code], today)})
-    return found
+        store = {"code": code, "name": names.get(code, code), **forecast.store_forecast(sales[code], today),
+                 "trained": None, "better": None}
+        rules = {l["product_code"]: l for l in store["lines"] + store["not_due"]}
+        expected = {}
+        if store["enough"] and not model["problem"]:
+            answers = forecast_ml.answer(model["model"], forecast_ml.product_rows(history[code], store["next_date"]))
+            past = [dict(c, date=dt.date.fromisoformat(c["date"])) for c in model["checked"].get(code) or []]
+            store["trained"] = {"lines": [a for a in answers if a["qty"]], "checked": {c["date"]: c for c in past},
+                                "accuracy": model["accuracy"].get(code)}
+            expected = {a["product_code"]: a for a in answers}
+            mine, theirs = store["accuracy"], store["trained"]["accuracy"]
+            if mine is not None and theirs is not None:
+                store["better"] = "trained" if theirs > mine + 0.005 else "rules" if mine > theirs + 0.005 else None
+        combined = []
+        for product in sorted(set(rules) | set(expected)):
+            rule, trained = rules.get(product) or {}, expected.get(product) or {}
+            if rule.get("qty") or trained.get("qty"):
+                combined.append({**rule, "product_code": product,
+                                 "description": rule.get("description") or trained.get("description") or product,
+                                 "rules": rule.get("qty") or 0, "trained": trained.get("qty") or 0,
+                                 "chance": trained.get("chance")})
+        combined.sort(key=lambda l: (-max(l["rules"], l["trained"]), l["description"].lower()))
+        store["combined"] = combined
+        store["neither"] = [l for l in store["not_due"] if not (expected.get(l["product_code"]) or {}).get("qty")]
+        found.append(store)
+    return found, model
 
 
 @bp.get("/store-orders/forecast")
 @admin_only
 def store_forecast():
-    """What each store is expected to order next, from the sales orders made to it. Admins only."""
-    error, stores = None, []
+    """What each store is expected to order next, from the sales orders made to it: by the rules
+    and by the trained model, side by side. Admins only."""
+    error, stores, model = None, [], {"problem": None}
     try:
-        stores = store_forecasts()
+        stores, model = store_forecasts()
     except UnleashedError as e:
         error = str(e)
     chosen = request.args.get("store") or (stores[0]["code"] if stores else None)
-    return render_template("dash/store_forecast.html", stores=stores, error=error, chosen=chosen,
+    return render_template("dash/store_forecast.html", stores=stores, error=error, chosen=chosen, model=model,
                            store=next((s for s in stores if s["code"] == chosen), None), today=reports().today,
-                           day_names=forecast.DAY_NAMES, weeks=forecast.HISTORY_WEEKS, min_orders=forecast.MIN_ORDERS)
+                           day_names=forecast.DAY_NAMES, weeks=forecast.HISTORY_WEEKS, min_orders=forecast.MIN_ORDERS,
+                           train_weeks=forecast_ml.TRAIN_WEEKS)
 
 
-def forecast_lines(customer):
-    """(sales order lines, the day they're for) from a store's forecast, for an admin's draft
-    order; ([], None) for anyone else, or a customer that isn't a store with enough history."""
+def forecast_lines(customer, which="rules"):
+    """(sales order lines, the day they're for, which forecast they're from) for an admin's draft
+    order: the rules' forecast, or with `which` "trained" the trained model's. ([], None, None)
+    for anyone else, or a customer that isn't a store with enough history."""
     if not is_admin():
-        return [], None
-    found = next(iter(store_forecasts(only=customer)), None)
+        return [], None, None
+    stores, _ = store_forecasts(only=customer)
+    found = next(iter(stores), None)
     if not found or not found["enough"]:
-        return [], None
+        return [], None, None
+    if which == "trained" and found["trained"]:
+        return [{"product_code": l["product_code"], "qty": l["qty"],
+                 "hint": f"Trained model: {l['chance'] * 100:.0f}% likely on this order"}
+                for l in found["trained"]["lines"]], found["next_date"], "trained"
     return [{"product_code": l["product_code"], "qty": l["qty"],
              "hint": f"Forecast: usually {reorder_qty(l['usual'])} on "
                      + ("most orders" if l["every"] is not None and l["every"] < 1.5 else
                         f"about one order in {round(l['every'])}" if l["every"] else "an order")
                      + f"; last {reorder_qty(l['last_qty'])} on {l['last_date']:%b} {l['last_date'].day}"}
-            for l in found["lines"]], found["next_date"]
+            for l in found["lines"]], found["next_date"], "rules"
 
 
 def reorder_qty(value):

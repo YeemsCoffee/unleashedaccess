@@ -1,7 +1,9 @@
 """What a store will order next, learned from the sales orders made to it.
 
-Nothing is stored or trained ahead of time: every look reads the store's sales orders (the last
-26 weeks) and works it out again, so it learns from each new order as soon as it's made.
+These are the rules: fixed arithmetic. Nothing is stored or trained ahead of time: every look
+reads the store's sales orders (the last 26 weeks) and works it out again, so it takes in each
+new order as soon as it's made. A trained model runs beside them (forecast_ml.py) and is scored
+against the same orders.
 
 For a store:
 

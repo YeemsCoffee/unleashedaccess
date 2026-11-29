@@ -1691,6 +1691,8 @@ def init_app(app):
     import store_order_pages  # noqa: F401 (adds store ordering)
     from reorder import VendorSchedules
     app.extensions["vendor_schedules"] = VendorSchedules(db)
+    from forecast_ml import ForecastModels
+    app.extensions["forecast_models"] = ForecastModels(db)
     import reorder_pages  # noqa: F401 (adds the reorder plan, delivery schedules and the store forecast)
     from store_orders import StoreOrders
     app.extensions["store_orders"] = StoreOrders(db)

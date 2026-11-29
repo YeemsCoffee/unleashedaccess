@@ -31,7 +31,7 @@ APP_TABLES = ("unleashed_api_log", "ul_records", "ul_documents", "ul_stock_snaps
               "maint_order_costs", "maint_files", "prod_step_pictures", "stock_counts", "stock_count_lines",
               "vendor_email_settings", "po_emails", "sign_in_attempts",
               "store_pars", "store_requests", "store_request_lines", "user_prefs",
-              "vendor_delivery_rules", "vendor_reorder",
+              "vendor_delivery_rules", "vendor_reorder", "forecast_models",
               "waste_entries")
 
 
@@ -4120,13 +4120,32 @@ class TeamAccountTests(unittest.TestCase):
         # The store forecast, from the sales orders made to a store: admins only.
         ext["store"].set_state("cogs_stores", '["GDN-POS"]')
         page = admin.get("/store-orders/forecast").get_data(as_text=True)
-        for text in ("Store forecast", "Admins only", "Gardena POS (daily sales)", "How right it's been",
-                     "Whole Milk 1 gal", "Draft a sales order from this"):
+        for text in ("Store forecast", "Admins only", "Gardena POS (daily sales)", "How right they've been",
+                     "Whole Milk 1 gal", "Draft from the rules"):
             self.assertIn(text, page)
         self.assertIn('href="/store-orders/forecast"', admin.get("/store-orders").get_data(as_text=True))
         drafted = admin.get("/sales/new?customer=GDN-POS&forecast=1").get_data(as_text=True)
-        self.assertIn("Filled in from the store forecast", drafted)
+        self.assertIn("Filled in from the store forecast (the rules)", drafted)
         self.assertIn("Forecast: usually", drafted)
+        # The trained model beside the rules: kept in the database, trained again on a new order.
+        for text in ("Rules right", "Trained right", "% sure", "Draft from the trained model", "What the trained model goes by",
+                     "trained on"):
+            self.assertIn(text, page)
+        models = self.app.extensions["forecast_models"]
+        kept = models.get()
+        self.assertEqual(len(kept["checked"]["GDN-POS"]), 8)
+        self.assertTrue(0.3 < kept["accuracy"]["GDN-POS"] <= 1)
+        models.db.execute("UPDATE forecast_models SET trained_at = '2000-01-01 00:00:00'")
+        admin.get("/store-orders/forecast")
+        self.assertEqual(models.get()["trained_at"], "2000-01-01 00:00:00")  # nothing new: not trained again
+        ds._sale(today, "GDN-POS", [("MILK-WHL-GAL", 3, 6.0)])
+        ext["syncer"].sync()
+        admin.get("/store-orders/forecast")
+        self.assertNotEqual(models.get()["trained_at"], "2000-01-01 00:00:00")
+        self.assertNotEqual(models.get()["fingerprint"], kept["fingerprint"])
+        drafted = admin.get("/sales/new?customer=GDN-POS&forecast=trained").get_data(as_text=True)
+        self.assertIn("Filled in from the store forecast (the trained model)", drafted)
+        self.assertIn("Trained model: ", drafted)
         # Someone in Warehouse uses the plan and the schedules, and sees nothing of the forecast.
         self.app.extensions["profiles"].save(None, "Wh", ["warehouse"])
         temp = self._add(admin, "Wes", "wes@yeems.test", profile="Wh")
@@ -4139,9 +4158,11 @@ class TeamAccountTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 403)
         self.assertNotIn("Whole Milk", refused.get_data(as_text=True))
         self.assertNotIn("forecast", wes.get("/store-orders").get_data(as_text=True).lower())
-        plain = wes.get("/sales/new?customer=GDN-POS&forecast=1").get_data(as_text=True)
-        self.assertNotIn("Filled in from the store forecast", plain)
-        self.assertNotIn("Forecast: usually", plain)
+        for which in ("1", "trained"):
+            plain = wes.get(f"/sales/new?customer=GDN-POS&forecast={which}").get_data(as_text=True)
+            self.assertNotIn("Filled in from the store forecast", plain)
+            self.assertNotIn("Forecast: usually", plain)
+            self.assertNotIn("Trained model:", plain)
 
     def test_waste_log_only_staff_record_waste_and_nothing_else(self):
         admin = self._admin_client()

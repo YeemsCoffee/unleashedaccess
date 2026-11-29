@@ -521,3 +521,12 @@ CREATE TABLE IF NOT EXISTS vendor_reorder (
     updated_by    TEXT,
     updated_at    TEXT NOT NULL
 );
+
+-- The trained store-order model (forecast_ml.py): its weights and its check against past orders,
+-- as JSON, with a mark of the orders it was trained on (it's trained again when there are more).
+CREATE TABLE IF NOT EXISTS forecast_models (
+    name        TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    trained_at  TEXT NOT NULL,
+    payload     TEXT NOT NULL
+);

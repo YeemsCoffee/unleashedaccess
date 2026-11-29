@@ -231,11 +231,11 @@ def _sales_form(found=None, form=None, error=None):
         lines = []
         if request.args.get("forecast"):  # an admin's draft from the store forecast (nothing for anyone else)
             from reorder_pages import forecast_lines
-            wanted, _ = forecast_lines(values["customer"])
+            wanted, _, source = forecast_lines(values["customer"], request.args.get("forecast"))
             lines = [{"guid": None, "product_code": l["product_code"], "qty": l["qty"], "hint": l["hint"],
                       "unit_price": (choices["options_by_code"].get(l["product_code"]) or {}).get("price")}
                      for l in wanted if l["product_code"] in choices["options_by_code"]]
-            forecast_note = len(lines) if wanted else None
+            forecast_note = (len(lines), source) if wanted else None
     lines += [{"guid": None, "product_code": "", "qty": None, "unit_price": None}] * max(1, 3 - len(lines))
     html = render_template("dash/order_form.html", kind="sales", found=found, values=values, lines=lines,
                            charges=[], next_number=None if found else _next_number("SalesOrders", "SO-"),
