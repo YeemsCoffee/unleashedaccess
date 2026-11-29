@@ -655,3 +655,16 @@ fieldset.simptww-part h3 { font-size: 13px; margin: 4px 0 2px; color: var(--text
 .waste-row .qty-input { width: 7rem; }
 .waste-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; }
 .waste-summary td { padding: 3px 12px 3px 0; }
+
+/* Reorder plan, delivery schedules and the store forecast */
+.reorder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 8px; }
+.reorder-head h2 { margin-bottom: 4px; }
+.reorder-head p { margin: 2px 0; }
+.reorder-vendor + .reorder-vendor { margin-top: 16px; }
+.schedule-rules select, .schedule-rules input[type=time] { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface-1, #fff); color: inherit; min-width: 7.5rem; width: 100%; }
+.schedule-rules td { padding: 6px 6px 6px 0; }
+.row-chosen td { background: var(--warn-bg); }
+.forecast-check, .forecast-more { border-top: 1px solid var(--line, rgba(0,0,0,.1)); padding: 8px 0; }
+.forecast-check summary, .forecast-more summary { cursor: pointer; }
+.forecast-check .table-wrap, .forecast-more .table-wrap { margin-top: 8px; }

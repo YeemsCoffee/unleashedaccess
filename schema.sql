@@ -497,3 +497,27 @@ CREATE TABLE IF NOT EXISTS waste_entries (
     recorded_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS waste_entries_day ON waste_entries (day);
+
+-- Reordering (reorder.py). Each vendor's delivery schedule: "ordered by Monday 14:00, delivered
+-- Wednesday", as many as the vendor has.
+CREATE TABLE IF NOT EXISTS vendor_delivery_rules (
+    supplier_code TEXT NOT NULL,               -- Unleashed SupplierCode
+    position      INTEGER NOT NULL,
+    order_day     INTEGER NOT NULL,            -- 0 Monday .. 6 Sunday: ordered by this day
+    order_time    TEXT NOT NULL,               -- HH:MM, the cutoff that day (business time)
+    deliver_day   INTEGER NOT NULL,            -- delivered on this weekday, the next one after
+    extra_weeks   INTEGER NOT NULL DEFAULT 0,  -- ... this many weeks later still
+    PRIMARY KEY (supplier_code, position)
+);
+
+-- A vendor's other reorder settings. lead_days: delivered this many days after ordering, any day
+-- (used when it has no rules above). safety_days: days of usage kept as a cushion. cover_days: how
+-- long an order should last, for a vendor without rules. None: the default.
+CREATE TABLE IF NOT EXISTS vendor_reorder (
+    supplier_code TEXT PRIMARY KEY,
+    lead_days     INTEGER,
+    safety_days   REAL,
+    cover_days    INTEGER,
+    updated_by    TEXT,
+    updated_at    TEXT NOT NULL
+);

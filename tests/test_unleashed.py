@@ -31,6 +31,7 @@ APP_TABLES = ("unleashed_api_log", "ul_records", "ul_documents", "ul_stock_snaps
               "maint_order_costs", "maint_files", "prod_step_pictures", "stock_counts", "stock_count_lines",
               "vendor_email_settings", "po_emails", "sign_in_attempts",
               "store_pars", "store_requests", "store_request_lines", "user_prefs",
+              "vendor_delivery_rules", "vendor_reorder",
               "waste_entries")
 
 
@@ -4075,6 +4076,72 @@ class TeamAccountTests(unittest.TestCase):
         self.assertIn("Whole Milk", outbox[-1].get_body(preferencelist=("plain",)).get_content())
         tia.post("/account/prefs", data={})
         self.assertFalse(attention.wants_email(self.app.extensions["db"], self.app.extensions["users"].by_email("tia@yeems.test")["id"]))
+
+    def test_the_reorder_plan_by_delivery_schedule_and_the_admin_only_store_forecast(self):
+        admin = self._admin_client()
+        ext = self.app.extensions["unleashed"]
+        ds = ext["client"].transport.app.config["DATASET"]
+        today, tomorrow = ds.today, ds.today + dt.timedelta(days=1)
+        self.app.config["NOW"] = dt.datetime.combine(today, dt.time(9, 0))
+        day = today.weekday()
+        # A vendor's schedule: "ordered by today 2 pm, delivered tomorrow", and again 3 days on.
+        rules = {"order_day": [str(day), str((day + 3) % 7), ""], "order_time": ["14:00", "14:00", ""],
+                 "deliver_day": [str((day + 1) % 7), str((day + 4) % 7), ""], "extra_weeks": ["0", "0", "0"]}
+        bad = admin.post("/purchases/schedules/SUP-DAIRY", data={**rules, "deliver_day": ["", "", ""]})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("Choose the day an order placed by", bad.get_data(as_text=True))
+        self.assertEqual(admin.post("/purchases/schedules/SUP-DAIRY", data={**rules, "safety_days": "1"}).status_code, 302)
+        self.assertEqual(admin.get("/purchases/schedules/NO-SUCH").status_code, 404)
+        listed = admin.get("/purchases/schedules").get_data(as_text=True)
+        self.assertIn("14:00 →", listed)
+        self.assertEqual(len(self.app.extensions["vendor_schedules"].get("SUP-DAIRY")["rules"]), 2)
+        # Milk is nearly out: it's on the plan, to order by 2 pm today for tomorrow.
+        ds.count_stock(today, {"MILK-WHL-GAL": 2})
+        ext["syncer"].sync()
+        plan = admin.get("/purchases/plan").get_data(as_text=True)
+        for text in ("Mock Dairy Distributors", "Order by", "2:00 pm", "(today)", "Whole Milk 1 gal", "Draft this order",
+                     'href="/purchases/new?supplier=SUP-DAIRY&amp;plan=1"'):
+            self.assertIn(text, plan)
+        self.assertIn('href="/purchases/plan"', admin.get("/purchases").get_data(as_text=True))
+        draft = admin.get("/purchases/new?supplier=SUP-DAIRY&plan=1").get_data(as_text=True)
+        self.assertIn("Filled in from the reorder plan", draft)
+        self.assertIn(f'name="delivery_date" value="{tomorrow.isoformat()}"', draft)
+        self.assertIn('value="MILK-WHL-GAL"', draft)
+        self.assertIn("used a day; to last until", draft)
+        attention = admin.get("/attention").get_data(as_text=True)
+        self.assertIn("Orders to place today", attention)
+        self.assertIn("to order by 2:00 pm, delivered", attention)
+        # After the cutoff, the next chance is the one 3 days on.
+        self.app.config["NOW"] = dt.datetime.combine(today, dt.time(15, 0))
+        later = admin.get("/purchases/plan").get_data(as_text=True)
+        self.assertNotIn("(today)", later[later.index("Mock Dairy Distributors"):][:600])
+        self.assertNotIn("to order by 2:00 pm", admin.get("/attention").get_data(as_text=True))
+
+        # The store forecast, from the sales orders made to a store: admins only.
+        ext["store"].set_state("cogs_stores", '["GDN-POS"]')
+        page = admin.get("/store-orders/forecast").get_data(as_text=True)
+        for text in ("Store forecast", "Admins only", "Gardena POS (daily sales)", "How right it's been",
+                     "Whole Milk 1 gal", "Draft a sales order from this"):
+            self.assertIn(text, page)
+        self.assertIn('href="/store-orders/forecast"', admin.get("/store-orders").get_data(as_text=True))
+        drafted = admin.get("/sales/new?customer=GDN-POS&forecast=1").get_data(as_text=True)
+        self.assertIn("Filled in from the store forecast", drafted)
+        self.assertIn("Forecast: usually", drafted)
+        # Someone in Warehouse uses the plan and the schedules, and sees nothing of the forecast.
+        self.app.extensions["profiles"].save(None, "Wh", ["warehouse"])
+        temp = self._add(admin, "Wes", "wes@yeems.test", profile="Wh")
+        wes = self.app.test_client()
+        self._sign_in(wes, "wes@yeems.test", temp)
+        self._choose_password(wes, temp, "wes-own-password")
+        self.assertEqual(wes.get("/purchases/plan").status_code, 200)
+        self.assertEqual(wes.get("/purchases/schedules/SUP-DAIRY").status_code, 200)
+        refused = wes.get("/store-orders/forecast")
+        self.assertEqual(refused.status_code, 403)
+        self.assertNotIn("Whole Milk", refused.get_data(as_text=True))
+        self.assertNotIn("forecast", wes.get("/store-orders").get_data(as_text=True).lower())
+        plain = wes.get("/sales/new?customer=GDN-POS&forecast=1").get_data(as_text=True)
+        self.assertNotIn("Filled in from the store forecast", plain)
+        self.assertNotIn("Forecast: usually", plain)
 
     def test_waste_log_only_staff_record_waste_and_nothing_else(self):
         admin = self._admin_client()

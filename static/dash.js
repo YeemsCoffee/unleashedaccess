@@ -919,3 +919,19 @@ function fromTemplate(id, values) {
     line.querySelector("input").focus();
   });
 })();
+
+// A vendor's delivery schedule: another order day, without saving.
+(function () {
+  "use strict";
+  var add = document.querySelector("[data-add-rule]");
+  if (!add) return;
+  var rules = document.querySelector("[data-rules]");
+  add.addEventListener("click", function () {
+    var rows = rules.querySelectorAll("tr");
+    if (rows.length >= 14) return;
+    var row = rows[rows.length - 1].cloneNode(true);
+    row.querySelectorAll("select").forEach(function (s) { s.selectedIndex = 0; });
+    rules.appendChild(row);
+    row.querySelector("select").focus();
+  });
+})();

@@ -1,0 +1,75 @@
+{% extends "dash/base.html" %}
+{% block title %}Reorder plan{% endblock %}
+{% macro when(moment) %}{{ moment.strftime('%a %b') }} {{ moment.day }}{% endmacro %}
+{% macro clock(moment) %}{{ moment.strftime('%I:%M %p').lstrip('0').lower() }}{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>Reorder plan</h1>
+  <a href="{{ url_for('dash.purchases') }}">← Purchases</a>
+</div>
+<p class="muted">What to order from each vendor and by when, from the vendor's delivery schedule and how fast each product has been
+  used over the last {{ history_days // 7 }} weeks (sold, used in production, adjusted or counted away; the last 4 weeks count for more).
+  An order has to last from its delivery to the next one, with a cushion of a few days' usage to spare.</p>
+<div class="page-actions"><a class="btn" href="{{ url_for('dash.vendor_schedules') }}">Delivery schedules</a>
+  <a class="btn" href="{{ url_for('dash.stock_on_hand', to_order=1) }}#products">By par level (Stock on hand)</a>
+  {% if everything %}<a class="btn btn-quiet" href="{{ url_for('dash.reorder_plan') }}">Only what to order</a>
+  {% else %}<a class="btn btn-quiet" href="{{ url_for('dash.reorder_plan', all=1) }}">Show every product</a>{% endif %}</div>
+{% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
+{% if unset %}<p class="recon recon-warn">! {{ unset|length }} vendor{{ 's have' if unset|length != 1 else ' has' }} no delivery schedule yet
+  ({% for v in unset %}<a href="{{ url_for('dash.vendor_schedule', code=v.code) }}">{{ v.name }}</a>{{ ', ' if not loop.last }}{% endfor %}), so
+  Core can't say when to order from {{ 'them' if unset|length != 1 else 'it' }}: only their par levels are used.</p>{% endif %}
+{% if not error and not due %}<section class="card"><p>✓ Nothing needs ordering yet: what's on hand and on order lasts past each vendor's next delivery.</p></section>{% endif %}
+{% for v in vendors if v.to_order or everything %}
+<section class="card reorder-vendor" id="vendor-{{ v.code }}">
+  <div class="reorder-head">
+    <div>
+      <h2>{{ v.name }}{% if v.to_order %} <span class="pill pill-placed">{{ v.to_order }} to order</span>{% endif %}</h2>
+      {% if v.mode == 'schedule' %}
+      <p class="{{ 'due-late' if v.order_today else '' }}"><strong>Order by {{ when(v.cutoff) }}, {{ clock(v.cutoff) }}</strong>{{ ' (today)' if v.cutoff.date() == now.date() }}
+        → delivered {{ when(v.delivery) }}.</p>
+      {% if v.next_cutoff %}<p class="muted small">The chance after that: by {{ when(v.next_cutoff) }}, {{ clock(v.next_cutoff) }}, delivered {{ when(v.next_delivery) }}.
+        So this order has to last until {{ when(v.cover_until) }}, with {{ v.safety_days|qty }} day{{ 's' if v.safety_days != 1 }}' usage to spare.</p>{% endif %}
+      {% elif v.mode == 'lead' %}
+      <p><strong>Ordered today → delivered {{ when(v.delivery) }}</strong> ({{ v.lead_days }} day{{ 's' if v.lead_days != 1 }} after ordering{{ ', the lead time in Unleashed' if v.lead_source == 'unleashed' }}).</p>
+      <p class="muted small">Ordered when waiting another day would leave under {{ v.safety_days|qty }} day{{ 's' if v.safety_days != 1 }}' usage; enough to last {{ v.cover_days }} days.
+        {% if v.lead_source == 'unleashed' %}<a href="{{ url_for('dash.vendor_schedule', code=v.code) }}">Set its order and delivery days →</a>{% endif %}</p>
+      {% else %}
+      <p class="muted">No delivery schedule: <a href="{{ url_for('dash.vendor_schedule', code=v.code) }}">set when it delivers →</a> Until then, only its par levels are used.</p>
+      {% endif %}
+    </div>
+    <div class="run-actions">
+      {% if v.to_order %}<a class="btn btn-primary" href="{{ url_for('dash.purchase_order_new', supplier=v.code, plan=1) }}">Draft this order{% if v.value %} (about {{ v.value|money(false) }}){% endif %}</a>{% endif %}
+      <a class="btn btn-quiet" href="{{ url_for('dash.vendor_schedule', code=v.code) }}">Schedule</a>
+    </div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Product</th><th class="num">On hand</th><th class="num">On order</th>
+      <th class="num" title="Average a day over the last {{ history_days // 7 }} weeks, the last 4 counting for more">Used a day</th>
+      <th class="num" title="How long what's on hand lasts at that rate">Lasts</th>
+      <th class="num" title="Expected on the shelf when an order placed now arrives">Left at delivery</th>
+      <th class="num">Order</th></tr></thead>
+    <tbody>
+    {% for r in v.rows if r.order_qty or everything %}
+    <tr class="{{ 'row-warn' if r.short_before_delivery }}">
+      <td><a href="{{ url_for('dash.stock_movement', product=r.product_code) }}">{{ r.description or r.product_code }}</a>
+        <div class="muted small mono">{{ r.product_code }}</div>
+        {% if r.short_before_delivery %}<div class="small due-late">Runs out about {{ when(r.runs_out) }}, before this order can arrive</div>{% endif %}</td>
+      <td class="num">{{ r.on_hand|qty }}</td><td class="num">{{ r.on_order|qty if r.on_order else '—' }}</td>
+      <td class="num">{% if r.daily %}{{ '%.2f'|format(r.daily) }}{% if r.trend is not none and (r.trend >= 0.15 or r.trend <= -0.15) %}
+        <div class="small {{ 'due-late' if r.trend > 0 else 'muted' }}">{{ '↑' if r.trend > 0 else '↓' }} {{ '%.0f'|format(r.trend|abs * 100) }}%</div>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</td>
+      <td class="num">{% if r.cover_days is not none %}{{ '%.0f'|format(r.cover_days) }} day{{ 's' if '%.0f'|format(r.cover_days) != '1' }}{% else %}—{% endif %}</td>
+      <td class="num">{% if r.at_delivery is none %}—{% elif r.at_delivery < 0.05 %}<span class="due-late">none</span>{% else %}{{ r.at_delivery|round(1)|qty }}{% endif %}</td>
+      <td class="num">{% if r.order_qty %}<strong>{{ r.order_qty|qty }}</strong>
+        <div class="muted small">{{ 'by par level' if r.basis == 'par' else 'min order ' ~ (r.min_order|qty) if r.min_order and r.order_qty == r.min_order else '' }}</div>{% else %}<span class="muted">not yet</span>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="7" class="muted">Nothing from this vendor needs ordering yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endfor %}
+<p class="muted small">Quantities are in the unit each product is stocked in; the draft order turns them into the unit it's bought in.
+  A product with no usage in the last {{ history_days // 7 }} weeks is ordered by its par level, when it has one. Products made here are on
+  <a href="{{ url_for('dash.production_plan') }}">Production → Plan</a>.</p>
+{% endblock %}

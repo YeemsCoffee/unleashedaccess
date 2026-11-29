@@ -38,7 +38,8 @@
     {{ 'their' if needed != 1 else 'its' }} minimum.{% if not to_order %} <a href="{{ url_for('dash.stock_on_hand', group=group, to_order=1) }}#products">Show only what to order →</a>{% else %}
     <a href="{{ url_for('dash.stock_on_hand', group=group) }}#products">Show everything</a>{% endif %}
     {% if order_from %}<span class="order-from">Draft an order: {% for o in order_from %}<a class="btn btn-quiet" href="{{ url_for('dash.purchase_order_new', supplier=o.code, to_order=1) }}">{{ o.name }} ({{ o.products }})</a>{% endfor %}</span>{% endif %}
-    {% elif has_par %}Nothing is at or below its minimum.{% else %}No par levels are set in Unleashed (a product's minimum and maximum stock levels), so nothing is recommended.{% endif %}</p>
+    <a href="{{ url_for('dash.reorder_plan') }}">Reorder plan (by delivery schedule and usage) →</a>
+    {% elif has_par %}Nothing is at or below its minimum. <a href="{{ url_for('dash.reorder_plan') }}">Reorder plan →</a>{% else %}No par levels are set in Unleashed (a product's minimum and maximum stock levels), so nothing is recommended.{% endif %}</p>
   {% endif %}
   <div class="table-wrap">
   <table>

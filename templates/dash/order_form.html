@@ -68,9 +68,19 @@
   </div>
 
   {% if recommended is not none and not sales %}
+  {% if recommended_from == 'plan' %}
+  <p class="recon {{ 'recon-ok' if recommended else 'recon-warn' }}">{% if recommended %}✓ Filled in from the reorder plan: {{ recommended }} product{{ 's' if recommended != 1 }}
+    from this supplier, with enough to last until its next delivery, and the day this order should arrive. Check each quantity and price,
+    then make the order. Nothing is sent until you do.{% else %}! The reorder plan has nothing to order from this supplier right now, so there's nothing filled in.{% endif %}</p>
+  {% else %}
   <p class="recon {{ 'recon-ok' if recommended else 'recon-warn' }}">{% if recommended %}✓ Filled in from Stock on hand: {{ recommended }} product{{ 's' if recommended != 1 }}
     from this supplier at or below {{ 'their' if recommended != 1 else 'its' }} minimum, with what to order. Check each quantity and price,
     then make the order. Nothing is sent until you do.{% else %}! Nothing from this supplier is at or below its minimum right now, so there's nothing filled in.{% endif %}</p>
+  {% endif %}
+  {% endif %}
+  {% if sales and forecast_note is defined and forecast_note is not none %}
+  <p class="recon recon-ok">✓ Filled in from the store forecast: {{ forecast_note }} product{{ 's' if forecast_note != 1 }} this store is expected
+    to order next. Check each quantity, then make the order. Nothing is made until you do.</p>
   {% endif %}
   <h2>Products</h2>
   <div class="table-wrap"><table class="order-lines">

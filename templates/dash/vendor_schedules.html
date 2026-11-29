@@ -1,0 +1,69 @@
+{% extends "dash/base.html" %}
+{% block title %}Delivery schedules{% endblock %}
+{% macro when(moment) %}{{ moment.strftime('%a %b') }} {{ moment.day }}{% endmacro %}
+{% block content %}
+{% if not vendor %}
+<div class="page-head">
+  <h1>Delivery schedules</h1>
+  <a href="{{ url_for('dash.reorder_plan') }}">← Reorder plan</a>
+</div>
+<p class="muted">When each vendor delivers, by when it's ordered: "ordered by Monday 2:00 pm, delivered Wednesday". The
+  <a href="{{ url_for('dash.reorder_plan') }}">reorder plan</a> uses it to say when an order has to go in and how much it has to cover.</p>
+<section class="card">
+  <div class="table-wrap"><table>
+    <thead><tr><th>Vendor</th><th>Ordered by → delivered</th><th>Next order by</th><th></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td>{{ r.name }} <span class="muted small mono">{{ r.code }}</span></td>
+      <td>{% for rule in r.schedule.rules %}<div>{{ days[rule.order_day] }} {{ rule.order_time }} → {{ days[rule.deliver_day] }}{{ ' (+' ~ rule.extra_weeks ~ ' wk)' if rule.extra_weeks }}</div>
+        {% else %}{% if r.schedule.lead_days is not none %}Any day → {{ r.schedule.lead_days }} day{{ 's' if r.schedule.lead_days != 1 }} later{% else %}<span class="muted">Not set</span>{% endif %}{% endfor %}</td>
+      <td>{% if r.next %}{{ when(r.next.cutoff) }}, {{ r.next.cutoff.strftime('%H:%M') }} <span class="muted small">→ {{ when(r.next.delivery) }}</span>{% else %}—{% endif %}</td>
+      <td><a class="btn btn-quiet" href="{{ url_for('dash.vendor_schedule', code=r.code) }}">{{ 'Change' if r.schedule.rules or r.schedule.lead_days is not none else 'Set' }}</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="4" class="muted">No vendors in Unleashed yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% else %}
+<div class="page-head">
+  <h1>{{ vendor.SupplierName or vendor.SupplierCode }}: delivery schedule</h1>
+  <a href="{{ url_for('dash.vendor_schedules') }}">← Delivery schedules</a>
+</div>
+{% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
+<form method="post" class="card maint-form" data-schedule-form>
+  <h2>Order days</h2>
+  <p class="muted small">One line for each day you can order: the latest it can be ordered, and the day that order arrives. A delivery day
+    the same as the order day means a week later. Leave a line's order day empty to take it off.</p>
+  <div class="table-wrap"><table class="schedule-rules">
+    <thead><tr><th>Ordered by</th><th>At</th><th>Delivered</th><th>Weeks later</th></tr></thead>
+    <tbody data-rules>
+    {% for rule in rules %}
+    <tr>
+      <td><select name="order_day" aria-label="Ordered by day"><option value="">—</option>{% for d in days %}<option value="{{ loop.index0 }}" {{ 'selected' if rule.order_day == loop.index0 }}>{{ d }}</option>{% endfor %}</select></td>
+      <td><input type="time" name="order_time" value="{{ rule.order_time or '14:00' }}" aria-label="Ordered by time"></td>
+      <td><select name="deliver_day" aria-label="Delivered on"><option value="">—</option>{% for d in days %}<option value="{{ loop.index0 }}" {{ 'selected' if rule.deliver_day == loop.index0 }}>{{ d }}</option>{% endfor %}</select></td>
+      <td><select name="extra_weeks" aria-label="Weeks later">{% for n in range(0, 5) %}<option value="{{ n }}" {{ 'selected' if (rule.extra_weeks or 0) == n }}>{{ 'the next one' if n == 0 else '+' ~ n ~ ' week' ~ ('s' if n != 1 else '') }}</option>{% endfor %}</select></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div><button type="button" class="btn" data-add-rule>+ Another order day</button></div>
+  <h2>Or: it ships any day</h2>
+  <label class="block">Delivered this many days after ordering
+    <input class="qty-input" type="number" name="lead_days" value="{{ schedule.lead_days if schedule.lead_days is not none else '' }}" min="0" max="365" step="1" inputmode="numeric" placeholder="e.g. 3"></label>
+  <p class="muted small">Used only when there are no order days above.</p>
+  <label class="block">An order should last (days)
+    <input class="qty-input" type="number" name="cover_days" value="{{ schedule.cover_days if schedule.cover_days is not none else '' }}" min="1" max="180" step="1" inputmode="numeric" placeholder="{{ default_cover }}"></label>
+  <h2>Cushion</h2>
+  <label class="block">Safety days: how many days' usage should still be on the shelf when the next delivery arrives
+    <input class="qty-input" type="number" name="safety_days" value="{{ schedule.safety_days|plain if schedule.safety_days is not none and schedule.safety_days is number else (schedule.safety_days or '') }}" min="0" max="60" step="any" inputmode="decimal" placeholder="{{ default_safety|plain }}"></label>
+  <p class="muted small">More for a vendor that's often late or short; 0 to run it down to nothing. Empty: {{ default_safety|plain }} days.</p>
+  <div class="run-actions"><button class="btn btn-primary">Save</button>
+    <a class="btn" href="{{ url_for('dash.vendor_schedules') }}">Cancel</a></div>
+  {% if schedule.at %}<p class="muted small">Last changed by {{ schedule.by or 'someone' }}.</p>{% endif %}
+</form>
+{% endif %}
+{% endblock %}

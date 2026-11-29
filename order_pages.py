@@ -211,6 +211,7 @@ def _sales_form(found=None, form=None, error=None):
     r = reports()
     choices = _choices("sales")
     stores = r.cogs_settings()["stores"]
+    forecast_note = None
     customers = sorted(r.customers(), key=lambda c: (c.get("CustomerCode") not in stores,
                                                       (c.get("CustomerName") or "").lower()))
     if form is not None and hasattr(form, "getlist"):
@@ -228,12 +229,20 @@ def _sales_form(found=None, form=None, error=None):
         values = {"customer": request.args.get("customer", ""), "warehouse": choices["default_warehouse"],
                   "order_date": reports().today.isoformat(), "required_date": "", "reference": "", "comments": ""}
         lines = []
+        if request.args.get("forecast"):  # an admin's draft from the store forecast (nothing for anyone else)
+            from reorder_pages import forecast_lines
+            wanted, _ = forecast_lines(values["customer"])
+            lines = [{"guid": None, "product_code": l["product_code"], "qty": l["qty"], "hint": l["hint"],
+                      "unit_price": (choices["options_by_code"].get(l["product_code"]) or {}).get("price")}
+                     for l in wanted if l["product_code"] in choices["options_by_code"]]
+            forecast_note = len(lines) if wanted else None
     lines += [{"guid": None, "product_code": "", "qty": None, "unit_price": None}] * max(1, 3 - len(lines))
     html = render_template("dash/order_form.html", kind="sales", found=found, values=values, lines=lines,
                            charges=[], next_number=None if found else _next_number("SalesOrders", "SO-"),
                            parties=[(c.get("CustomerCode"), c.get("CustomerName") or c.get("CustomerCode"))
                                     for c in customers if not c.get("Obsolete")],
-                           stores=stores, error=error, write_problem=_write_problem(), **choices)
+                           stores=stores, error=error, write_problem=_write_problem(),
+                           forecast_note=forecast_note, **choices)
     return (html, 400) if error else html
 
 
@@ -390,23 +399,49 @@ def sales_order_delete(number):
 # ---------------------------------------------------------------- purchase orders
 
 def _recommended_lines(supplier, choices):
-    """Order lines for what `supplier`'s products need now (Stock on hand's recommended order): each
-    in the unit the product is bought in when Core knows how many stock units are in one (rounded
-    up to whole ones), otherwise in the unit it's stocked in, at that unit's price. Each line says
-    what was recommended ("hint"), so the quantity can be checked."""
-    lines = []
+    """Order lines for what `supplier`'s products need now (Stock on hand's recommended order)."""
     if not supplier:
-        return lines
-    for row in reports().stock_on_hand()["rows"]:
-        option = choices["options_by_code"].get(row["product_code"])
-        if not row.get("recommended") or row.get("supplier_code") != supplier or not option:
+        return []
+    return _lines_to_order(
+        [(row["product_code"], row["recommended"],
+          f"(on hand {_plain(row['qty'])}, min {_plain(row['par_min'])}, max {_plain(row['par_max'])})")
+         for row in reports().stock_on_hand()["rows"] if row.get("recommended") and row.get("supplier_code") == supplier],
+        choices)
+
+
+def _planned_lines(supplier, choices):
+    """(order lines, delivery date) for what the reorder plan says to order from `supplier` now:
+    by its delivery schedule and how fast each product is used."""
+    from reorder_pages import current_plan
+    vendor = next((v for v in current_plan() if v["code"] == supplier), None) if supplier else None
+    if vendor is None:
+        return [], None
+
+    def why(r):
+        if r["basis"] == "par":
+            return f"(on hand {_plain(r['on_hand'])}, by its par level: no usage lately)"
+        until = f" until {vendor['cover_until']:%b} {vendor['cover_until'].day}" if vendor["cover_until"] else ""
+        return (f"(on hand {_plain(r['on_hand'])}" + (f", {_plain(r['on_order'])} on order" if r["on_order"] else "")
+                + f", about {r['daily']:.2f} used a day; to last{until})")
+
+    return _lines_to_order([(r["product_code"], r["order_qty"], why(r)) for r in vendor["rows"] if r["order_qty"]],
+                           choices), vendor["delivery"]
+
+
+def _lines_to_order(needed, choices):
+    """Order lines for `needed` [(product code, how many in stock units, why)]: each in the unit
+    the product is bought in when Core knows how many stock units are in one (rounded up to whole
+    ones), otherwise in the unit it's stocked in, at that unit's price. Each line says what was
+    worked out ("hint"), so the quantity can be checked."""
+    lines = []
+    for code, need, why in needed:
+        option = choices["options_by_code"].get(code)
+        if not option:
             continue
         units = option.get("units") or []
         stock = next((u for u in units if u["stock"]), None)
         bought = next((u for u in units if not u["stock"] and (u["name"] or "").lower() == (option.get("unit") or "").lower()), None)
-        need = row["recommended"]
-        hint = f"To order: {_plain(need)} {stock['name'] if stock else ''}".strip() + \
-            f" (on hand {_plain(row['qty'])}, min {_plain(row['par_min'])}, max {_plain(row['par_max'])})"
+        hint = f"To order: {_plain(need)} {stock['name'] if stock else ''}".strip() + " " + why
         if bought and bought.get("per"):
             qty, unit = math.ceil(need / bought["per"] - 1e-9), bought
             hint += f"; {_plain(bought['per'])} in a {bought['name']}"
@@ -414,7 +449,7 @@ def _recommended_lines(supplier, choices):
             qty, unit = need, stock or (units[0] if units else {"name": None, "price": None})
             if bought:
                 hint += f"; Core doesn't know how many are in a {bought['name']} yet, so it's in {unit['name']}"
-        lines.append({"guid": None, "product_code": row["product_code"], "qty": qty, "unit_name": unit["name"],
+        lines.append({"guid": None, "product_code": code, "qty": qty, "unit_name": unit["name"],
                       "unit_price": unit.get("price"), "hint": hint})
     return lines
 
@@ -427,7 +462,7 @@ def _plain(value):
 def _purchase_form(found=None, form=None, error=None):
     r = reports()
     choices = _choices("purchases")
-    recommended = None
+    recommended = source = None
     suppliers = sorted(r.suppliers(), key=lambda s: (s.get("SupplierName") or "").lower())
     if form is not None and hasattr(form, "getlist"):
         values = {k: form.get(k, "") for k in ("supplier", "warehouse", "order_date", "delivery_date",
@@ -457,8 +492,14 @@ def _purchase_form(found=None, form=None, error=None):
                   "order_date": reports().today.isoformat(), "delivery_date": "", "reference": "", "comments": "",
                   "place": "1"}
         # From Stock on hand's "to order": what this supplier's products need, already filled in.
-        lines = _recommended_lines(values["supplier"], choices) if request.args.get("to_order") else []
-        recommended = len(lines) if request.args.get("to_order") else None
+        lines = []
+        if request.args.get("plan"):  # from the reorder plan: with the day it will arrive
+            lines, arrives = _planned_lines(values["supplier"], choices)
+            values["delivery_date"] = arrives.isoformat() if arrives else ""
+            recommended, source = len(lines), "plan"
+        elif request.args.get("to_order"):
+            lines = _recommended_lines(values["supplier"], choices)
+            recommended, source = len(lines), "par"
     charges = [l for l in lines if l.get("charge")]
     lines = [l for l in lines if not l.get("charge")]
     lines += [{"guid": None, "product_code": "", "qty": None, "unit_price": None}] * max(1, 3 - len(lines))
@@ -468,7 +509,7 @@ def _purchase_form(found=None, form=None, error=None):
                            parties=[(s.get("SupplierCode"), s.get("SupplierName") or s.get("SupplierCode"))
                                     for s in suppliers if not s.get("Obsolete")],
                            stores=[], error=error, write_problem=_write_problem(), recommended=recommended,
-                           **choices)
+                           recommended_from=source, **choices)
     return (html, 400) if error else html
 
 

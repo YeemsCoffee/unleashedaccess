@@ -1,7 +1,8 @@
 """What needs attention today, for each person by the tabs they open, on a page and in a morning
 email.
 
-  Warehouse:    products at or below their minimum, purchase orders overdue for delivery,
+  Warehouse:    products at or below their minimum, orders to place today (by each vendor's
+                delivery schedule: the reorder plan), purchase orders overdue for delivery,
                 batches expired or expiring within 3 days, store requests waiting.
   Maintenance:  machines down, tasks overdue, tasks due in the next 7 days (yours first), parts to
                 order for them (by their lead time), new requests.
@@ -70,6 +71,25 @@ def gather(app, areas, today, user=None):
                   "url": url_for("dash.production_plan") if r.get("made") else url_for("dash.stock_on_hand", to_order=1)}
                  for r in low],
                 more=url_for("dash.stock_on_hand", to_order=1))
+        if "vendor_schedules" in app.extensions:
+            # By each vendor's delivery schedule and how fast things are used (the reorder plan).
+            import reorder
+            from reorder_pages import local_now
+            now = local_now()
+            plan = safely(lambda: reorder.plan_from(reports, app.extensions["vendor_schedules"].all(), now)) or []
+
+            def clock(moment):
+                return moment.strftime("%I:%M %p").lstrip("0").lower()
+
+            section("warehouse", "Orders to place today",
+                    [{"text": f"{v['name']}: {v['to_order']} product{'s' if v['to_order'] != 1 else ''} to order"
+                              + (f" by {clock(v['cutoff'])}" if v["mode"] == "schedule" else " today")
+                              + f", delivered {v['delivery']:%a %b} {v['delivery'].day}"
+                              + (f"; the next chance is {v['next_cutoff']:%a %b} {v['next_cutoff'].day}"
+                                 if v["mode"] == "schedule" and v.get("next_cutoff") else ""),
+                      "url": url_for("dash.reorder_plan") + f"#vendor-{v['code']}"}
+                     for v in plan if v["order_today"] and v["mode"] != "none"],
+                    more=url_for("dash.reorder_plan"))
         placed = safely(lambda: reports.purchase_orders(today - dt.timedelta(days=120), today, status="Placed")) or []
         late = sorted((o for o in placed if o.get("required_date") and o["required_date"] < today),
                       key=lambda o: o["required_date"])

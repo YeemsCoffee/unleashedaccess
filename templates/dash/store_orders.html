@@ -11,6 +11,7 @@
     <button class="btn">Show</button>
   </form>
 </div>
+{% if is_admin and stores %}<div class="page-actions"><a class="btn" href="{{ url_for('dash.store_forecast') }}">Forecast <span class="muted small">(admins only)</span></a></div>{% endif %}
 {% if not stores %}
 <p class="recon recon-warn">! No stores yet. A store is an Unleashed customer ticked as a store under Settings → COGS{{ ' (an admin does this)' }}.</p>
 {% else %}

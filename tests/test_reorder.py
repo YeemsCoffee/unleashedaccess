@@ -1,0 +1,206 @@
+"""The reorder plan (reorder.py) and the store forecast (forecast.py): the working, without the app."""
+import datetime as dt
+import unittest
+
+import forecast
+import reorder
+
+MON = dt.date(2026, 11, 30)  # a Monday
+
+
+def day(n):
+    return MON + dt.timedelta(days=n)
+
+
+class OrderSlotTests(unittest.TestCase):
+    RULES = {"rules": [{"order_day": 0, "order_time": "14:00", "deliver_day": 2, "extra_weeks": 0},
+                       {"order_day": 3, "order_time": "14:00", "deliver_day": 5, "extra_weeks": 0}]}
+
+    def test_the_next_chances_to_order_and_when_each_arrives(self):
+        slots = reorder.order_slots(self.RULES, dt.datetime(2026, 11, 30, 9, 0))
+        self.assertEqual([(s["cutoff"], s["delivery"]) for s in slots],
+                         [(dt.datetime(2026, 11, 30, 14, 0), day(2)), (dt.datetime(2026, 12, 3, 14, 0), day(5)),
+                          (dt.datetime(2026, 12, 7, 14, 0), day(9))])
+        # After Monday's cutoff, Thursday's is the next.
+        late = reorder.order_slots(self.RULES, dt.datetime(2026, 11, 30, 14, 1))
+        self.assertEqual(late[0]["cutoff"], dt.datetime(2026, 12, 3, 14, 0))
+
+    def test_the_same_weekday_is_a_week_later_and_extra_weeks_add(self):
+        rule = {"order_day": 0, "order_time": "10:00", "deliver_day": 0, "extra_weeks": 0}
+        self.assertEqual(reorder.delivery_for(rule, MON), day(7))
+        self.assertEqual(reorder.delivery_for(dict(rule, deliver_day=4, extra_weeks=1), MON), day(11))
+
+    def test_a_vendor_that_ships_any_day_and_one_with_nothing_set(self):
+        slots = reorder.order_slots({"rules": [], "lead_days": 3}, dt.datetime(2026, 11, 30, 9, 0))
+        self.assertEqual([s["delivery"] for s in slots], [day(3), day(4), day(5)])
+        self.assertEqual(reorder.order_slots({"rules": [], "lead_days": None}, dt.datetime(2026, 11, 30, 9, 0)), [])
+
+
+class UsageTests(unittest.TestCase):
+    def test_usage_by_weekday_with_recent_weeks_counting_for_more(self):
+        # 8 weeks: 4 a day on weekdays, none at weekends; then the last 4 weeks at 8 a day.
+        moves = [(MON - dt.timedelta(days=n), "MILK", 8 if n <= 28 else 4)
+                 for n in range(1, 57) if (MON - dt.timedelta(days=n)).weekday() < 5]
+        rate = reorder.usage_rates(moves, MON)["MILK"]
+        self.assertEqual(rate["by_weekday"][5:], [0.0, 0.0])
+        self.assertAlmostEqual(rate["by_weekday"][0], 0.65 * 8 + 0.35 * 4)
+        self.assertAlmostEqual(rate["trend"], 1.0)  # twice what it was
+        self.assertAlmostEqual(reorder.used_between(rate, MON, day(7)), 5 * 6.6)
+        self.assertEqual(reorder.used_between(rate, day(5), day(7)), 0.0)  # a weekend
+
+    def test_a_product_first_used_lately_is_averaged_from_then(self):
+        moves = [(MON - dt.timedelta(days=n), "NEW", 2) for n in range(1, 8)]
+        rate = reorder.usage_rates(moves, MON)["NEW"]
+        self.assertAlmostEqual(rate["daily"], 2.0)
+        self.assertEqual(rate["days"], 7)
+        self.assertNotIn("GONE", reorder.usage_rates([(MON - dt.timedelta(days=80), "GONE", 5)], MON))
+
+
+class PlanTests(unittest.TestCase):
+    SCHEDULES = {"DAIRY": {**OrderSlotTests.RULES, "lead_days": None, "safety_days": 1, "cover_days": None}}
+
+    def _rate(self, daily):
+        return {"daily": daily, "by_weekday": [daily] * 7, "days": 56, "total": daily * 56, "trend": None}
+
+    def _row(self, code, qty, **more):
+        return {"product_code": code, "description": code, "qty": qty, "supplier_code": "DAIRY", "supplier_name": "Dairy",
+                "avg_cost": 2.0, "min_order": None, "par_min": None, "par_max": None, "recommended": None, **more}
+
+    def _plan(self, rows, rates, orders=(), now=dt.datetime(2026, 11, 30, 9, 0), schedules=None, **more):
+        return reorder.plan(now, rows, list(orders), rates, self.SCHEDULES if schedules is None else schedules, **more)
+
+    def test_an_order_lasts_from_its_delivery_to_the_next_with_the_cushion(self):
+        # 10 a day, 25 on hand. Ordered Monday, here Wednesday (5 left); the next delivery is
+        # Saturday: 3 days (30) + a day's cushion (10) - the 5 left = 35.
+        (vendor,) = self._plan([self._row("MILK", 25)], {"MILK": self._rate(10)})
+        (row,) = vendor["rows"]
+        self.assertEqual((vendor["delivery"], vendor["next_delivery"], vendor["cover_until"]), (day(2), day(5), day(5)))
+        self.assertTrue(vendor["order_today"])
+        self.assertEqual((row["at_delivery"], row["order_qty"], row["basis"]), (5.0, 35.0, "usage"))
+        self.assertFalse(row["short_before_delivery"])
+        self.assertEqual(vendor["value"], 70.0)
+
+    def test_nothing_is_ordered_while_it_lasts_past_the_next_delivery(self):
+        # 70 on hand lasts to Saturday (20 left, over the cushion of 10): Thursday's order will do.
+        (vendor,) = self._plan([self._row("MILK", 70)], {"MILK": self._rate(10)})
+        self.assertIsNone(vendor["rows"][0]["order_qty"])
+        self.assertEqual((vendor["to_order"], vendor["order_today"]), (0, False))
+        # 55 leaves 5 on Saturday, under the cushion: it's ordered now, to have 10 left then.
+        (vendor,) = self._plan([self._row("MILK", 55)], {"MILK": self._rate(10)})
+        self.assertEqual(vendor["rows"][0]["order_qty"], 5.0)
+
+    def test_what_is_on_order_counts_and_an_empty_shelf_is_not_owed(self):
+        coming = [{"number": "PO-1", "required_date": day(1), "lines": [{"product_code": "MILK", "qty": 40, "received_qty": 10}]}]
+        (vendor,) = self._plan([self._row("MILK", 25)], {"MILK": self._rate(10)}, coming)
+        row = vendor["rows"][0]
+        self.assertEqual((row["on_order"], row["at_delivery"], row["order_qty"]), (30.0, 35.0, 5.0))
+        # 5 on hand runs out tomorrow, before Wednesday's delivery; the order isn't bigger for it.
+        (vendor,) = self._plan([self._row("MILK", 5)], {"MILK": self._rate(10)})
+        row = vendor["rows"][0]
+        self.assertTrue(row["short_before_delivery"])
+        self.assertEqual((row["runs_out"], row["at_delivery"], row["order_qty"]), (MON, 0.0, 40.0))
+
+    def test_the_fewest_the_vendor_sells_and_whole_units(self):
+        (vendor,) = self._plan([self._row("MILK", 25, min_order=48), self._row("CREAM", 3.4)],
+                               {"MILK": self._rate(10), "CREAM": self._rate(1.5)})
+        by_code = {r["product_code"]: r for r in vendor["rows"]}
+        self.assertEqual(by_code["MILK"]["order_qty"], 48.0)
+        # Cream: 0.4 left Wednesday; 4.5 + 1.5 - 0.4 = 5.6, so 6.
+        self.assertEqual(by_code["CREAM"]["order_qty"], 6.0)
+
+    def test_a_vendor_that_ships_any_day_is_ordered_when_waiting_would_cut_into_the_cushion(self):
+        schedules = {"DAIRY": {"rules": [], "lead_days": 2, "safety_days": 1, "cover_days": 7}}
+        # 45 on hand: ordered tomorrow it's here Thursday with 15 left, over the cushion.
+        (vendor,) = self._plan([self._row("MILK", 45)], {"MILK": self._rate(10)}, schedules=schedules)
+        self.assertEqual((vendor["mode"], vendor["rows"][0]["order_qty"]), ("lead", None))
+        # 35: tomorrow's would arrive with 5 left. Ordered today (here Wednesday with 15), for 7 days.
+        (vendor,) = self._plan([self._row("MILK", 35)], {"MILK": self._rate(10)}, schedules=schedules)
+        self.assertEqual(vendor["rows"][0]["order_qty"], 70 + 10 - 15)
+
+    def test_without_a_schedule_or_usage_par_levels_are_what_there_is(self):
+        rows = [self._row("CUPS", 2, recommended=6.0), self._row("MADE", 1, made=True)]
+        (vendor,) = self._plan(rows, {}, schedules={})
+        self.assertEqual((vendor["mode"], vendor["lead_source"], vendor["cutoff"]), ("none", None, None))
+        self.assertEqual([(r["product_code"], r["order_qty"], r["basis"]) for r in vendor["rows"]], [("CUPS", 6.0, "par")])
+        # The lead time Unleashed holds is used until a schedule is set here.
+        (vendor,) = self._plan(rows, {}, schedules={}, unleashed_lead={"DAIRY": 4})
+        self.assertEqual((vendor["mode"], vendor["lead_source"], vendor["delivery"]), ("lead", "unleashed", day(4)))
+
+
+class ForecastTests(unittest.TestCase):
+    def _orders(self, rows):
+        """[(date, {code: qty})] as the store's orders."""
+        return [{"date": d, "numbers": [f"SO-{i}"], "lines": dict(lines), "names": {c: c.title() for c in lines}}
+                for i, (d, lines) in enumerate(rows)]
+
+    def _weekly(self, weeks=10):
+        """A store that orders Mondays (milk 10, syrup every third order) and Thursdays (milk 6)."""
+        rows = []
+        for w in range(weeks, 0, -1):
+            monday = MON - dt.timedelta(weeks=w)
+            rows.append((monday, {"MILK": 10, **({"SYRUP": 6} if w % 3 == 0 else {})}))
+            rows.append((monday + dt.timedelta(days=3), {"MILK": 6}))
+        return self._orders(rows)
+
+    def test_orders_made_the_same_day_are_one_and_deleted_ones_are_left_out(self):
+        so = lambda n, d, status, lines: {"number": n, "order_date": d, "status": status,  # noqa: E731
+                                          "lines": [{"product_code": c, "qty": q, "description": c} for c, q in lines]}
+        found = forecast.store_orders([so("SO-2", day(1), "Completed", [("MILK", 4)]), so("SO-1", day(0), "Parked", [("MILK", 5)]),
+                                       so("SO-3", day(1), "Placed", [("MILK", 1), ("CREAM", 2)]),
+                                       so("SO-4", day(2), "Deleted", [("MILK", 9)]), so("SO-5", day(3), "Completed", [])])
+        self.assertEqual([(o["date"], o["lines"]) for o in found], [(day(0), {"MILK": 5}), (day(1), {"MILK": 5, "CREAM": 2})])
+
+    def test_when_a_store_orders_and_when_the_next_is_expected(self):
+        orders = self._weekly()
+        when = forecast.cadence(orders)
+        self.assertEqual(when["usual_days"], [0, 3])
+        self.assertEqual(when["gap"], 3.5)
+        # Its last order was Thursday; the next is Monday.
+        self.assertEqual(forecast.next_order_date(orders, MON - dt.timedelta(days=2)), (MON, False))
+        # Still none by Wednesday the week after: expected now (its next usual day), and late.
+        self.assertEqual(forecast.next_order_date(orders, day(9)), (day(10), True))
+        # A store that orders every other Tuesday.
+        fortnightly = self._orders([(day(1) - dt.timedelta(weeks=2 * n), {"MILK": 5}) for n in range(6, 0, -1)])
+        self.assertEqual(forecast.next_order_date(fortnightly, MON - dt.timedelta(days=6)), (day(1), False))
+
+    def test_what_is_expected_depends_on_the_day_and_on_what_is_due(self):
+        orders = self._weekly()
+        monday = {r["product_code"]: r for r in forecast.predict(orders, MON)}
+        thursday = {r["product_code"]: r for r in forecast.predict(orders, day(3))}
+        self.assertEqual((monday["MILK"]["qty"], thursday["MILK"]["qty"]), (10, 6))
+        # Syrup comes every third Monday (every 6 orders); the last was 3 weeks ago, so it's due.
+        self.assertEqual((monday["SYRUP"]["qty"], round(monday["SYRUP"]["every"])), (6, 6))
+        # A week earlier it wasn't yet.
+        earlier = {r["product_code"]: r for r in forecast.predict(orders[:-2], MON - dt.timedelta(weeks=1))}
+        self.assertEqual(earlier["SYRUP"]["qty"], 0)
+        self.assertEqual(forecast.predict(orders[:3], MON), [])  # too little to go on
+
+    def test_recent_orders_count_for_more_and_one_off_products_are_not_expected(self):
+        rows = [(MON - dt.timedelta(weeks=w), {"MILK": 10 if w > 3 else 20}) for w in range(10, 0, -1)]
+        rows[4][1]["CAKE"] = 3  # once, weeks ago
+        got = {r["product_code"]: r for r in forecast.predict(self._orders(rows), MON)}
+        self.assertTrue(15 <= got["MILK"]["qty"] <= 19)
+        self.assertEqual((got["CAKE"]["qty"], got["CAKE"]["every"]), (0, None))
+
+    def test_the_score_is_how_much_of_the_order_matched(self):
+        guess = [{"product_code": "MILK", "qty": 10}, {"product_code": "SYRUP", "qty": 2}, {"product_code": "CAKE", "qty": 0}]
+        self.assertEqual(forecast.score(guess, {"MILK": 10, "SYRUP": 2}), 1.0)
+        self.assertAlmostEqual(forecast.score(guess, {"MILK": 8, "CREAM": 2}), 8 / 14)  # 2 over, syrup wrong, cream missed
+        self.assertEqual(forecast.score([], {}), 1.0)
+
+    def test_the_whole_forecast_with_its_check_against_the_last_orders(self):
+        sales = [{"number": o["numbers"][0], "order_date": o["date"], "status": "Completed",
+                  "lines": [{"product_code": c, "qty": q, "description": c.title()} for c, q in o["lines"].items()]}
+                 for o in self._weekly(12)]
+        found = forecast.store_forecast(sales, MON)
+        self.assertEqual((found["orders"], found["enough"], found["next_date"], found["late"]), (24, True, MON, False))
+        self.assertEqual({l["product_code"]: l["qty"] for l in found["lines"]}, {"MILK": 10, "SYRUP": 6})
+        self.assertEqual(len(found["checked"]), forecast.CHECKED_ORDERS)
+        self.assertGreater(found["accuracy"], 0.95)  # a store this regular is read right
+        self.assertEqual(found["checked"][0]["date"], MON - dt.timedelta(days=4))
+        few = forecast.store_forecast(sales[:2], MON)
+        self.assertEqual((few["enough"], few["lines"], few["next_date"]), (False, [], None))
+
+
+if __name__ == "__main__":
+    unittest.main()

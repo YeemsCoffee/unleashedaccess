@@ -175,7 +175,8 @@ much to **order**.
 **Needs attention** (in the header, for everyone signed in) lists what needs doing today, in the
 tabs the person opens:
 
-- **Warehouse**: products at or below their minimum (with what to order), purchase orders overdue
+- **Warehouse**: products at or below their minimum (with what to order), orders to place today
+  (by each vendor's delivery schedule: the reorder plan), purchase orders overdue
   for delivery (placed, past their delivery date), batches expired or expiring within 3 days, and
   store requests waiting for the warehouse.
 - **Maintenance**: machines down, tasks overdue, **tasks due in the next 7 days** (with who
@@ -191,6 +192,62 @@ what needs attention each morning* on their Account page. It goes once a day aft
 through the same email as purchase orders (Microsoft 365 sends it from the person's own mailbox to
 themselves). Its links need `PUBLIC_URL` (e.g. `https://dashboard.yeemscoffee.com`). **Email this
 to me now** on the page sends today's straight away, to check it.
+
+## Reorder plan: when and how much to order
+
+Warehouse → Purchases → **Reorder plan**. Par levels say "order when it's down to the minimum";
+this says *when* the order has to go in and *how much*, from each vendor's delivery schedule and
+how fast each product is used.
+
+- **Delivery schedules** (Purchases → Reorder plan → *Delivery schedules*, set by anyone in
+  Warehouse): for each vendor, a line for each day it can be ordered from: "ordered by Monday
+  2:00 pm → delivered Wednesday" (the same weekday means a week later; *weeks later* adds more).
+  A vendor that ships any day has "delivered N days after ordering" instead, and how many days an
+  order should last (7 unless set). **Safety days** is the cushion: how many days' usage should
+  still be on the shelf when the next delivery arrives (2 unless set). A vendor with nothing set
+  here uses the lead time Unleashed holds for it, if any; otherwise only its par levels.
+- **Usage**: what left stock each day over the last 8 weeks: sold (sales orders completed), used
+  in production, and changed by stock adjustments, waste and stock counts (a count that found
+  less is usage nobody recorded). It's averaged by day of the week, the last 4 weeks counting for
+  more (65%), and shows ↑ or ↓ when it has moved 15% or more.
+- **The working**: the next order (by its cutoff) arrives on a known day, and the one after that
+  on another, so this order has to last from its delivery to the next, plus the cushion:
+  *usage from this delivery to the next + cushion − what will be on the shelf when it arrives*
+  (on hand, less what's used until then, plus what's already on order). Nothing is ordered while
+  what's there lasts past the next delivery with the cushion to spare. It's rounded up to a whole
+  unit and to the fewest the vendor sells. A product that runs out before the order can arrive
+  is flagged in red. A product with no usage lately is ordered by its par level.
+- **Draft this order** opens a new purchase order for that vendor with those quantities (in the
+  unit each is bought in), each line saying how it was worked out, and the delivery date filled
+  in. Nothing is sent until it's made.
+- **Needs attention** (and the morning email) lists **Orders to place today**: the vendors with
+  something to order whose cutoff is today, with the time.
+
+## Store forecast (admins only)
+
+Warehouse → Store orders → **Forecast**: what each store is expected to order next, learned from
+the sales orders made to it (the last 26 weeks, as soon as they're in Unleashed). **Only admins
+see it**: the button isn't shown to anyone else, the page refuses them, and a draft made from it
+is empty for them. Nothing is stored or trained ahead: every look reads the orders again, so each
+new order teaches it.
+
+- **When**: the days of the week a store's orders are usually made on (those with at least half
+  as many orders as its busiest day, over 12 weeks) and how far apart they are give the day the
+  next is expected; one that hasn't come by then is marked late.
+- **What**: for each product, its usual size on an order made that day of the week (recent orders
+  counting for more), and how often it's on an order at all. A product on most orders is expected
+  on the next; one ordered every third order is expected when it's about due; one ordered once
+  isn't expected. It also shows the average a week lately and whether that's rising or falling.
+- **How right it's been**: the same working is run as it would have been before each of the
+  store's last 8 orders and set against what was ordered. The score is how much of the order
+  matched (a product missed, or one expected that wasn't ordered, counts wholly against it).
+  When it stays high, the store's orders can be drafted from the forecast instead of waiting for
+  its request.
+- **Draft a sales order from this** opens a new sales order to the store with the expected
+  products and quantities, each line saying what it's from. Nothing is made until it's saved.
+
+It needs at least 4 orders to a store before it says anything. A store is an Unleashed customer
+ticked as a store under Settings → COGS.
 
 ## Batches: expiry and trace
 
@@ -1003,6 +1060,9 @@ unleashedaccess/
 ├── stock_counts.py     # stock counts kept in Core, posted to Unleashed as an adjustment
 ├── store_orders.py     # store par levels and requests; store_order_pages.py: their pages
 ├── attention.py        # what needs attention, by role: the page and the morning email
+├── reorder.py          # vendor delivery schedules and the reorder plan (when and how much to order)
+├── forecast.py         # what each store will order next, from its sales orders (admins only)
+├── reorder_pages.py    # their pages: reorder plan, delivery schedules, store forecast
 ├── waste.py            # the waste log kept beside the adjustments it posts
 ├── vendor_email.py     # vendors that take purchase orders by email; the email and its PDF; sending (Microsoft 365 or SMTP)
 ├── simple_pdf.py       # a small PDF writer (text, lines, boxes) with nothing to install

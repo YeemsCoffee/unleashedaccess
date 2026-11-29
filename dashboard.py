@@ -188,6 +188,10 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.purchase_order_delete": "dash.purchases", "dash.purchase_order_email": "dash.purchases",
             "dash.purchase_vendors": "dash.purchases", "dash.purchase_vendors_test": "dash.purchases",
             "dash.purchase_order_pdf": "dash.purchases", "dash.purchase_prices": "dash.purchases",
+            "dash.reorder_plan": "dash.purchases", "dash.vendor_schedules": "dash.purchases",
+            "dash.vendor_schedule": "dash.purchases",
+            # Admins only (the page checks), under Store orders.
+            "dash.store_forecast": "dash.store_orders",
             **{f"dash.{p}": "dash.store_orders" for p in ("store_order_new", "store_order", "store_order_make",
                                                           "store_order_cancel", "store_pars")},
             "dash.credit_notes": "dash.sales", "dash.credit_detail": "dash.sales", "dash.sales_order_credit": "dash.sales",
@@ -1685,6 +1689,9 @@ def init_app(app):
     app.extensions["vendor_emails"] = VendorEmails(db)
     import order_pages  # noqa: F401 (adds making, changing, completing and receiving orders)
     import store_order_pages  # noqa: F401 (adds store ordering)
+    from reorder import VendorSchedules
+    app.extensions["vendor_schedules"] = VendorSchedules(db)
+    import reorder_pages  # noqa: F401 (adds the reorder plan, delivery schedules and the store forecast)
     from store_orders import StoreOrders
     app.extensions["store_orders"] = StoreOrders(db)
     from waste import WasteLog
