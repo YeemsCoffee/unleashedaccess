@@ -228,54 +228,85 @@ how fast each product is used.
 Warehouse → Store orders → **Forecast**: what each store is expected to order next, learned from
 the sales orders made to it (the last 26 weeks, as soon as they're in Unleashed). **Only admins
 see it**: the button isn't shown to anyone else, the page refuses them, and a draft made from it
-is empty for them. **Two forecasts run side by side** and are checked against the same orders, so
-it shows which to trust for each store: **the rules** (below; fixed arithmetic, nothing stored:
-every look reads the orders again) and **the trained model** (further down).
+is empty for them. **Three forecasts run side by side** and are checked against the same orders,
+so it shows which to trust for each store: **the rules** (below; fixed arithmetic on each store by
+itself, nothing stored) and two **trained models** fitted to every store's orders together
+(further down): the **simple** one and the **boosted** one.
 
 - **When**: the days of the week a store's orders are usually made on (those with at least half
   as many orders as its busiest day, over 12 weeks) and how far apart they are give the day the
   next is expected; one that hasn't come by then is marked late.
-- **What**: for each product, its usual size on an order made that day of the week (recent orders
-  counting for more), and how often it's on an order at all. A product on most orders is expected
-  on the next; one ordered every third order is expected when it's about due; one ordered once
-  isn't expected. It also shows the average a week lately and whether that's rising or falling.
-- **How right it's been**: the same working is run as it would have been before each of the
+- **What, by the rules**: for each product, its usual size on an order made that day of the week
+  (recent orders counting for more), and how often it's on an order at all. A product on most
+  orders is expected on the next; one ordered every third order is expected when it's about due;
+  one ordered once isn't expected. It also shows the average a week lately and whether that's
+  rising or falling.
+- **How right they've been**: each forecast is run as it would have been before each of the
   store's last 8 orders and set against what was ordered. The score is how much of the order
   matched (a product missed, or one expected that wasn't ordered, counts wholly against it).
-  When it stays high, the store's orders can be drafted from the forecast instead of waiting for
-  its request.
-- **Draft from the rules** / **Draft from the trained model** opens a new sales order to the store
-  with that forecast's products and quantities, each line saying what it's from. The one that's
-  been more right for the store is the highlighted button. Nothing is made until it's saved.
+  The one most right for a store is in bold, and its draft button is the highlighted one. When
+  one stays high, the store's orders can be drafted from it instead of waiting for its request.
+- **Draft from the rules / the simple model / the boosted model** opens a new sales order to the
+  store with that forecast's products and quantities, each line saying what it's from. Nothing
+  is made until it's saved.
 
-It needs at least 4 orders to a store before it says anything. A store is an Unleashed customer
-ticked as a store under Settings → COGS.
+It needs at least 4 orders to a store before it says anything of that store's own. A store is an
+Unleashed customer ticked as a store under Settings → COGS.
 
-**The trained model** (`forecast_ml.py`) is fitted to the data rather than fixed: its weights are
-worked out from every past order of every store (up to 78 weeks back), so it can pick up what
-the rules have no place for, like "a longer gap since the last order means more milk but the same
-cups", or a product ordered more at one time of year. It's two small models trained on one row
-for each product on each past order:
+**The trained models** (`forecast_ml.py`) are fitted to the data rather than fixed, on **all the
+stores at once** (up to 78 weeks back), so what one store's orders show helps read another's.
+That's what makes them worth more as stores are added: ten stores are ten times the examples of
+how a store orders. Each is two models, trained on one row for each product on each past order:
+*whether* the product is on the order (a chance; the page shows how sure it is), and *how much*
+when it is (as where the size falls in the product's own range, so a product always ordered in
+5s stays at 5). What they're given:
 
-- **Whether** a product is on the order: a logistic regression on how often it's been on the last
-  5, 10 and 20 orders and on orders made that weekday, how many orders since it last was against
-  how far apart it usually comes, whether the rules call it due, the gap since the store's last
-  order (and whether this product has gone with long gaps before), how long since it was last
-  ordered, its trend, the day of the week and the time of year. The page shows how sure it is of
-  each product, and expects one when it's sure enough (the line that got the most of the past
-  orders right, between 30% and 65%).
-- **How much** when it is: a ridge regression on where the size falls in the product's own range
-  (so a product always ordered in 5s stays at 5), given its last sizes, its size that weekday, the
-  gap and how much this product's size has followed the gap before, the trend, the weekday and
-  the time of year.
+- **The store's own record of the product**: how often it's been on the last 5, 10 and 20 orders
+  and on orders made that weekday, how many orders since it last was against how far apart it
+  usually comes, whether the rules call it due, its last sizes, its trend, and how much of its
+  last order should be left at the rate the store goes through it.
+- **The gap** since the store's last order against its usual gap, and what this product has done
+  with long gaps before (milk follows the gap, cups don't).
+- **The chain**: how often the *other* stores have had the product on their orders lately,
+  whether they're ordering more or less of it than a month ago (a season or a promotion shows
+  there before one store's own record does), and what size it would be here if this store took
+  it like they do, for its size.
+- How many orders the store has made (a new store's own record counts for less), the day of the
+  week and the time of year.
 
-It trains on all the stores together, takes a second or two, and is **trained again whenever
-there's an order it hasn't seen** (when the page is next opened); it's kept in the database
-between (`forecast_models`). Its score is measured like the rules', on the same orders, and
-honestly: for each of a store's last 8 orders it's trained only on orders made before that day.
-*What the trained model goes by* lists what weighs most in it. It needs 150 product lines on past
-orders (40 of them ordered) before it trains, and `numpy` (in requirements.txt); without either,
-the rules carry on alone and the page says why.
+The two kinds:
+
+- **Simple**: a logistic regression and a ridge regression (numpy). Steady on little data, and
+  the page lists what weighs most in it (*What the simple model goes by*).
+- **Boosted**: gradient-boosted trees (scikit-learn's HistGradientBoosting: 150 small trees for
+  each of the two questions). They find what the simple one can't say ("this matters only for
+  big stores, only on Fridays"), and need more data to be worth it: they're trained once there
+  are 2,000 product lines on past orders. The trees are kept as plain numbers and read back with
+  numpy (and checked against scikit-learn's own answers when they're made), so only training
+  loads scikit-learn: the pages never do.
+
+**They learn each new order by themselves**: after every sync the models are trained again in
+the background if there are orders they haven't seen (about 10 seconds for ten stores), and kept
+in the database (`forecast_models`, as JSON) for every instance. A page opened before that's
+done shows the last ones and says they're learning the newest orders. Their scores are honest:
+the orders they're checked on are taken in up to 6 batches, oldest first, each read by models
+trained only on orders from before the batch.
+
+**A store that has just opened** has no orders to learn from. Under its name on the forecast
+page: *Forecast it like* another store, *at* a percent of its size ("like Torrance at 80%").
+That gives the other store's next order (by whichever forecast is most right for it) at the new
+store's size, and a **Draft a sales order from this** button. Once the new store has made an
+order or two, the page says what size its orders have actually been against the other's, to set
+the percent by. From its 4th order it has its own forecast, and the trained models read it with
+what the others have taught them.
+
+On a made-up chain of ten stores (`tools/simulate_stores.py`: different sizes, order days,
+seasons, growth, missed orders and two new openings, with a lot of chance in it), over each
+store's last 20 orders: the rules got 49% of an order right, the simple model 51%, the boosted
+53%. Real stores will differ; the page shows what each is getting on yours.
+
+Needs `numpy`, and `scikit-learn` for the boosted kind (both in requirements.txt). Without
+scikit-learn the boosted column says so and the rest carries on; without numpy, the rules alone.
 
 ## Batches: expiry and trace
 
@@ -1090,7 +1121,7 @@ unleashedaccess/
 ├── attention.py        # what needs attention, by role: the page and the morning email
 ├── reorder.py          # vendor delivery schedules and the reorder plan (when and how much to order)
 ├── forecast.py         # what each store will order next, from its sales orders (admins only): the rules
-├── forecast_ml.py      # ... and the trained model beside them (logistic + ridge regression, numpy)
+├── forecast_ml.py      # ... and the trained models beside them, fitted across all stores (regressions; boosted trees)
 ├── reorder_pages.py    # their pages: reorder plan, delivery schedules, store forecast
 ├── waste.py            # the waste log kept beside the adjustments it posts
 ├── vendor_email.py     # vendors that take purchase orders by email; the email and its PDF; sending (Microsoft 365 or SMTP)

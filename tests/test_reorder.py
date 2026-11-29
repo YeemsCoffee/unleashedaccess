@@ -233,8 +233,12 @@ class TrainedForecastTests(unittest.TestCase):
 
     def test_it_learns_what_the_gap_since_the_last_order_means(self):
         stores = self._stores()
-        found = forecast_ml.train(stores)
-        self.assertGreater(found["rows"], 500)
+        whole = forecast_ml.train(stores)
+        found = whole["simple"]
+        self.assertGreater(whole["rows"], 500)
+        # Too little here for the boosted kind, which says so; the simple one carries on.
+        self.assertIsNone(whole["boosted"]["model"])
+        self.assertIn("Still gathering", whole["boosted"]["problem"])
         for name, orders in stores.items():
             rules = forecast.checked(orders)
             by_rules = sum(c["score"] for c in rules) / len(rules)
@@ -243,8 +247,11 @@ class TrainedForecastTests(unittest.TestCase):
             self.assertGreater(found["accuracy"][name], by_rules + 0.1)
         # Asked about an order a week after the last: cake, and a week's milk. Two days after: neither.
         last = stores["A"][-1]["date"]
-        week = {a["product_code"]: a for a in forecast_ml.answer(found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=7)))}
-        soon = {a["product_code"]: a for a in forecast_ml.answer(found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=2)))}
+        chain = forecast_ml.chain_index(stores)
+        week = {a["product_code"]: a for a in forecast_ml.answer(
+            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=7), chain, "A"))}
+        soon = {a["product_code"]: a for a in forecast_ml.answer(
+            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=2), chain, "A"))}
         self.assertEqual((week["CAKE"]["qty"], soon["CAKE"]["qty"]), (2.0, 0.0))
         self.assertGreater(week["CAKE"]["chance"], 0.8)
         self.assertLess(soon["CAKE"]["chance"], 0.2)
@@ -256,21 +263,81 @@ class TrainedForecastTests(unittest.TestCase):
         stores = self._stores(60)
         rows = forecast_ml.training_rows(stores)
         seen = []
-        real_fit = forecast_ml.fit
 
         def watched(given):
             seen.append(max(r["date"] for r in given))
-            return real_fit(given)
+            return forecast_ml.fit(given)
 
-        forecast_ml.fit = watched
-        try:
-            past = forecast_ml.checked(rows, stores, count=3)
-        finally:
-            forecast_ml.fit = real_fit
+        # A batch for every day: each day's model has seen nothing from that day on.
+        past = forecast_ml.checked(rows, stores, count=3, fitter=watched, refits=100)
         days = sorted({c["date"] for found in past.values() for c in found})
         self.assertEqual(len(days), len(seen))
         for newest, day in zip(sorted(seen), days):
             self.assertLess(newest, day)
+        # In 2 batches: 2 models, the first trained on nothing from any of the days checked.
+        del seen[:]
+        again = forecast_ml.checked(rows, stores, count=3, fitter=watched, refits=2)
+        self.assertEqual(len(seen), 2)
+        self.assertLess(min(seen), days[0])
+        self.assertLess(max(seen), days[len(days) // 2 + len(days) % 2])
+        self.assertEqual(sorted({c["date"] for found in again.values() for c in found}), days)
+
+    def test_what_the_other_stores_show_as_of_a_day(self):
+        order = lambda day, **lines: {"date": day, "numbers": ["x"], "lines": lines, "names": {}}  # noqa: E731
+        stores = {"A": [order(MON - dt.timedelta(days=70), MILK=4), order(MON - dt.timedelta(days=40), MILK=4, CAKE=2),
+                        order(MON - dt.timedelta(days=10), MILK=12), order(MON, MILK=99)],
+                  "B": [order(MON - dt.timedelta(days=5), MILK=6, CUPS=1)],
+                  "ME": [order(MON - dt.timedelta(days=3), MILK=500)]}
+        index = forecast_ml.chain_index(stores)
+        seen = forecast_ml.chain_view(index, "ME", "MILK", MON)
+        # A's orders 40 and 10 days back and B's: milk on all 3 (22 in all); 25 units on the 3 orders.
+        # Not ME's own, not A's of today, not A's from before the 8 weeks.
+        self.assertEqual((seen["on"], seen["size"], seen["basket"]), (1.0, 22 / 3, 25 / 3))
+        self.assertGreater(seen["trend"], 0)  # A (open through both months) ordered 12 after 4
+        self.assertEqual(forecast_ml.chain_view(index, "ME", "CAKE", MON)["on"], 1 / 3)
+        cake = forecast_ml.chain_view(index, "A", "CAKE", MON)  # neither B nor ME has ordered it
+        self.assertEqual((cake["on"], cake["size"]), (0.0, None))
+        self.assertIsNone(forecast_ml.chain_view(index, "A", "MILK", MON - dt.timedelta(days=30)))  # nobody else had ordered yet
+
+    def test_a_chain_of_ten_stores_with_the_boosted_kind(self):
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest("scikit-learn isn't installed")
+        import json
+        import sys
+        sys.path.insert(0, "tools")
+        import simulate_stores
+        end = dt.date(2026, 11, 29)
+        stores = simulate_stores.chain(end)
+        self.assertEqual(len(stores), 10)
+        found = forecast_ml.train(stores, count=20)
+        self.assertIsNone(found["boosted"]["problem"])
+        self.assertGreater(found["rows"], 20000)
+
+        def average(scores):
+            scores = [s for s in scores if s is not None]
+            return sum(scores) / len(scores)
+
+        rules = []
+        for orders in stores.values():
+            past = forecast.checked(orders, count=20)
+            rules.append(sum(c["score"] for c in past) / len(past) if past else None)
+        # Trained across the chain, both read it better than the rules do store by store; the
+        # boosted kind best.
+        simple, boosted = average(found["simple"]["accuracy"].values()), average(found["boosted"]["accuracy"].values())
+        self.assertGreater(simple, average(rules))
+        self.assertGreater(boosted, simple)
+        self.assertGreater(boosted, average(rules) + 0.02)
+        # The store open two weeks is read too, from its first orders, with what the others taught.
+        self.assertTrue(found["boosted"]["checked"]["NEWEST"])
+        # The trees are kept as plain numbers: they say the same after going through JSON.
+        kept = json.loads(json.dumps(found["boosted"]["model"]))
+        self.assertEqual(kept["kind"], "boosted")
+        chain = forecast_ml.chain_index(stores)
+        rows = forecast_ml.product_rows(stores["TORRANCE"], end + dt.timedelta(days=1), chain, "TORRANCE")
+        self.assertEqual(forecast_ml.answer(kept, rows), forecast_ml.answer(found["boosted"]["model"], rows))
+        self.assertTrue(any(a["qty"] for a in forecast_ml.answer(kept, rows)))
 
     def test_too_little_to_train_on_says_so_and_a_new_order_changes_the_mark(self):
         stores = self._stores(12)

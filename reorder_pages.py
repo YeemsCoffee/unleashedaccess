@@ -6,6 +6,7 @@ store is expected to order next (forecast.py).
   Store orders -> Forecast          admins only, for now: what each store will order next
 """
 import datetime as dt
+import json
 
 from flask import abort, current_app, flash, redirect, render_template, request, url_for
 
@@ -106,68 +107,152 @@ def vendor_schedule(code):
 
 # ---------------------------------------------------------------- store forecast (admins only)
 
-def store_forecasts(only=None):
-    """([{"code", "name", **forecast.store_forecast(), "trained": {...} or None, "combined": [...],
-    "better": "rules" | "trained" | None}] for the stores (Settings -> COGS) or just `only`, and
-    the trained model: {"rows", "orders", ..., "problem": why there isn't one, or None}).
-
-    Two forecasts side by side: the rules (forecast.py) and the trained model (forecast_ml.py).
-    "combined": every product either expects on the next order, [{"product_code", "description",
-    "rules", "trained", "chance", **the rules' facts about it}]."""
-    r = reports()
+def stores_history(r):
+    """({store: its sales orders}, {store: them as the forecasts read them}) for the stores
+    (Settings -> COGS), as far back as the trained models go."""
     today = r.today
-    names = {c.get("CustomerCode"): c.get("CustomerName") or c.get("CustomerCode") for c in r.customers()}
     sales, history = {}, {}
     for code in r.cogs_settings()["stores"]:
         orders = r.sales_orders(today - dt.timedelta(weeks=forecast_ml.TRAIN_WEEKS), today, customer=code)
         sales[code] = [o for o in orders if o["customer_code"] == code]
         history[code] = [o for o in forecast.store_orders(sales[code]) if o["date"] <= today]
-    model = {"problem": None}
+    return sales, history
+
+
+def refresh_forecast(app):
+    """Train the store forecast's models on any orders they haven't seen (after each sync, in the
+    background, so the page doesn't wait for it)."""
+    with app.app_context():
+        try:
+            _, history = stores_history(app.extensions["unleashed"]["reports"])
+            if any(history.values()):
+                app.extensions["forecast_models"].current(history, wait=True)
+        except forecast_ml.NotTrained:
+            pass  # too little to train on yet; the page says so
+        except Exception as e:  # noqa: BLE001 (the sync, and the rules, carry on)
+            app.logger.warning("Training the store forecast after the sync failed: %s", e)
+
+
+LIKE_KEY = "forecast_like"  # {a new store: {"like": the store it's forecast like, "scale": percent}}
+
+
+def store_likes():
+    rows = current_app.extensions["db"].query("SELECT value FROM app_settings WHERE key = ?", (LIKE_KEY,))
+    try:
+        return json.loads(rows[0]["value"]) if rows else {}
+    except ValueError:
+        return {}
+
+
+def _basket(orders):
+    """The average units on one of a store's last 20 orders."""
+    last = orders[-20:]
+    return sum(sum(o["lines"].values()) for o in last) / len(last) if last else 0.0
+
+
+def store_forecasts(only=None):
+    """([one for each store (Settings -> COGS), or just `only`], the trained models).
+
+    Three forecasts side by side: the rules (forecast.py) and the two trained kinds
+    (forecast_ml.py: "simple" and "boosted"). Each store: {"code", "name",
+    **forecast.store_forecast() (the rules), "models": {kind: {"lines", "checked": {date: ...},
+    "accuracy"}}, "better": the kind that's been most right ("rules" among them) or None,
+    "combined": every product any of them expects on the next order, [{"product_code",
+    "description", "rules", "simple", "boosted" (quantities), "chance": {kind: 0 to 1}, **the
+    rules' facts about it}], "neither": the products none expects, "like": for a store too new to
+    forecast, the forecast borrowed from another (see store_likes()), or None}.
+
+    The models: {"problem": why there are none, or None, "stale": True while they're being
+    trained on newer orders, **ForecastModels.current()}."""
+    r = reports()
+    today = r.today
+    names = {c.get("CustomerCode"): c.get("CustomerName") or c.get("CustomerCode") for c in r.customers()}
+    sales, history = stores_history(r)
+    model = {"problem": None, "stale": False}
     try:
         model.update(current_app.extensions["forecast_models"].current(history))
     except forecast_ml.NotTrained as e:
         model["problem"] = str(e)
     except Exception as e:  # noqa: BLE001 (the rules carry on alone)
         current_app.logger.warning("The trained store forecast failed: %s", e)
-        model["problem"] = "The trained model couldn't be worked out this time; the rules below are unaffected."
+        model["problem"] = "The trained models couldn't be worked out this time; the rules below are unaffected."
+    chain = forecast_ml.chain_index(history)
     found = []
     for code in sales:
-        if only and code != only:
-            continue
         store = {"code": code, "name": names.get(code, code), **forecast.store_forecast(sales[code], today),
-                 "trained": None, "better": None}
+                 "models": {}, "better": None, "like": None}
         rules = {l["product_code"]: l for l in store["lines"] + store["not_due"]}
         expected = {}
         if store["enough"] and not model["problem"]:
-            answers = forecast_ml.answer(model["model"], forecast_ml.product_rows(history[code], store["next_date"]))
-            past = [dict(c, date=dt.date.fromisoformat(c["date"])) for c in model["checked"].get(code) or []]
-            store["trained"] = {"lines": [a for a in answers if a["qty"]], "checked": {c["date"]: c for c in past},
-                                "accuracy": model["accuracy"].get(code)}
-            expected = {a["product_code"]: a for a in answers}
-            mine, theirs = store["accuracy"], store["trained"]["accuracy"]
-            if mine is not None and theirs is not None:
-                store["better"] = "trained" if theirs > mine + 0.005 else "rules" if mine > theirs + 0.005 else None
+            try:
+                rows = forecast_ml.product_rows(history[code], store["next_date"], chain, code)
+                for kind in forecast_ml.KINDS:
+                    part = model.get(kind) or {}
+                    if not part.get("model"):
+                        continue
+                    answers = forecast_ml.answer(part["model"], rows)
+                    past = [dict(c, date=dt.date.fromisoformat(c["date"])) for c in part["checked"].get(code) or []]
+                    store["models"][kind] = {"lines": [a for a in answers if a["qty"]], "checked": {c["date"]: c for c in past},
+                                             "accuracy": part["accuracy"].get(code)}
+                    expected[kind] = {a["product_code"]: a for a in answers}
+            except Exception as e:  # noqa: BLE001 (this store's rules carry on)
+                current_app.logger.warning("The trained forecast for %s failed: %s", code, e)
+                store["models"], expected = {}, {}
+        # Which has been most right for this store: one has to beat the ones before it clearly.
+        scores = [("rules", store["accuracy"])] + [(k, v["accuracy"]) for k, v in store["models"].items()]
+        scores = [(k, v) for k, v in scores if v is not None]
+        if len(scores) > 1:
+            best = scores[0]
+            for kind, value in scores[1:]:
+                if value > best[1] + 0.005:
+                    best = (kind, value)
+            store["better"] = best[0]
         combined = []
-        for product in sorted(set(rules) | set(expected)):
-            rule, trained = rules.get(product) or {}, expected.get(product) or {}
-            if rule.get("qty") or trained.get("qty"):
-                combined.append({**rule, "product_code": product,
-                                 "description": rule.get("description") or trained.get("description") or product,
-                                 "rules": rule.get("qty") or 0, "trained": trained.get("qty") or 0,
-                                 "chance": trained.get("chance")})
-        combined.sort(key=lambda l: (-max(l["rules"], l["trained"]), l["description"].lower()))
+        for product in sorted(set(rules) | {c for each in expected.values() for c in each}):
+            rule = rules.get(product) or {}
+            theirs = {kind: (each.get(product) or {}) for kind, each in expected.items()}
+            if rule.get("qty") or any(t.get("qty") for t in theirs.values()):
+                description = rule.get("description") or next((t["description"] for t in theirs.values() if t), product)
+                combined.append({**rule, "product_code": product, "description": description, "rules": rule.get("qty") or 0,
+                                 **{kind: t.get("qty") or 0 for kind, t in theirs.items()},
+                                 "chance": {kind: t.get("chance") for kind, t in theirs.items()}})
+        combined.sort(key=lambda l: (-max([l["rules"]] + [l.get(k, 0) for k in forecast_ml.KINDS]), l["description"].lower()))
         store["combined"] = combined
-        store["neither"] = [l for l in store["not_due"] if not (expected.get(l["product_code"]) or {}).get("qty")]
+        store["neither"] = [l for l in store["not_due"]
+                            if not any((each.get(l["product_code"]) or {}).get("qty") for each in expected.values())]
         found.append(store)
-    return found, model
+    # A store too new to forecast borrows another's, at a size: "like Torrance at 80%".
+    by_code = {s["code"]: s for s in found}
+    likes = store_likes()
+    for store in found:
+        if store["enough"]:
+            continue
+        store["like_choices"] = [(s["code"], s["name"]) for s in found if s["enough"]]
+        chosen = likes.get(store["code"]) or {}
+        other = by_code.get(chosen.get("like"))
+        if not other or not other["enough"]:
+            continue
+        scale = float(chosen.get("scale") or 100) / 100
+        source = other["better"] or "rules"
+        lines = other["lines"] if source == "rules" else other["models"][source]["lines"]
+        mine, theirs = _basket(history[store["code"]]), _basket(history[other["code"]])
+        store["like"] = {
+            "code": other["code"], "name": other["name"], "scale": scale * 100, "source": source,
+            "next_date": other["next_date"],
+            # What its own first orders say its size is against the other's, to set the percent by.
+            "observed": mine / theirs * 100 if mine and theirs else None,
+            "lines": [{"product_code": l["product_code"], "description": l["description"], "theirs": l["qty"],
+                       "qty": max(round(l["qty"] * scale), 1) if float(l["qty"]).is_integer() else round(l["qty"] * scale, 2)}
+                      for l in lines]}
+    return [s for s in found if not only or s["code"] == only], model
 
 
 @bp.get("/store-orders/forecast")
 @admin_only
 def store_forecast():
     """What each store is expected to order next, from the sales orders made to it: by the rules
-    and by the trained model, side by side. Admins only."""
-    error, stores, model = None, [], {"problem": None}
+    and by the trained models, side by side. Admins only."""
+    error, stores, model = None, [], {"problem": None, "stale": False}
     try:
         stores, model = store_forecasts()
     except UnleashedError as e:
@@ -176,23 +261,65 @@ def store_forecast():
     return render_template("dash/store_forecast.html", stores=stores, error=error, chosen=chosen, model=model,
                            store=next((s for s in stores if s["code"] == chosen), None), today=reports().today,
                            day_names=forecast.DAY_NAMES, weeks=forecast.HISTORY_WEEKS, min_orders=forecast.MIN_ORDERS,
-                           train_weeks=forecast_ml.TRAIN_WEEKS)
+                           train_weeks=forecast_ml.TRAIN_WEEKS, kinds=forecast_ml.KINDS, kind_names=forecast_ml.KIND_NAMES,
+                           boosted_rows=forecast_ml.MIN_BOOSTED_ROWS)
+
+
+@bp.post("/store-orders/forecast/like")
+@admin_only
+def store_forecast_like():
+    """Forecast a store too new to have its own like another, at a size. Admins only."""
+    stores = reports().cogs_settings()["stores"]
+    store, like = request.form.get("store") or "", request.form.get("like") or ""
+    back = url_for("dash.store_forecast", store=store)
+    if store not in stores:
+        abort(404)
+    likes = store_likes()
+    if not like:
+        likes.pop(store, None)
+        flash("It isn't forecast like another store any more.", "ok")
+    else:
+        try:
+            scale = float((request.form.get("scale") or "100").replace("%", "").strip())
+        except ValueError:
+            scale = None
+        if like not in stores or like == store or scale is None or not 10 <= scale <= 400:
+            flash("Choose another store, and a size between 10% and 400% of it.", "warn")
+            return redirect(back)
+        likes[store] = {"like": like, "scale": scale}
+        flash("Saved. It's forecast like that store until it has enough orders of its own.", "ok")
+    db = current_app.extensions["db"]
+    with db.connect() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (LIKE_KEY,))
+        conn.execute("INSERT INTO app_settings (key, value) VALUES (?, ?)", (LIKE_KEY, json.dumps(likes)))
+    return redirect(back)
 
 
 def forecast_lines(customer, which="rules"):
     """(sales order lines, the day they're for, which forecast they're from) for an admin's draft
-    order: the rules' forecast, or with `which` "trained" the trained model's. ([], None, None)
-    for anyone else, or a customer that isn't a store with enough history."""
+    order. `which`: "rules", "simple" or "boosted", "best" (whichever has been most right for the
+    store), or "like" (a new store's, borrowed from another). ([], None, None) for anyone else,
+    or a customer that isn't a store with a forecast."""
     if not is_admin():
         return [], None, None
     stores, _ = store_forecasts(only=customer)
     found = next(iter(stores), None)
-    if not found or not found["enough"]:
+    if not found:
         return [], None, None
-    if which == "trained" and found["trained"]:
+    if not found["enough"]:
+        like = found.get("like")
+        if not like:
+            return [], None, None
         return [{"product_code": l["product_code"], "qty": l["qty"],
-                 "hint": f"Trained model: {l['chance'] * 100:.0f}% likely on this order"}
-                for l in found["trained"]["lines"]], found["next_date"], "trained"
+                 "hint": f"Like {like['name']} at {like['scale']:.0f}%: {reorder_qty(l['theirs'])} there"}
+                for l in like["lines"]], like["next_date"], "like"
+    which = {"trained": "simple", "1": "rules"}.get(which, which)
+    if which == "best":
+        which = found["better"] or "rules"
+    if which in found["models"]:
+        return [{"product_code": l["product_code"], "qty": l["qty"],
+                 "hint": f"{which.capitalize()} model: {l['chance'] * 100:.0f}% likely on this order"}
+                for l in found["models"][which]["lines"]], found["next_date"], which
     return [{"product_code": l["product_code"], "qty": l["qty"],
              "hint": f"Forecast: usually {reorder_qty(l['usual'])} on "
                      + ("most orders" if l["every"] is not None and l["every"] < 1.5 else

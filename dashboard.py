@@ -191,7 +191,7 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.reorder_plan": "dash.purchases", "dash.vendor_schedules": "dash.purchases",
             "dash.vendor_schedule": "dash.purchases",
             # Admins only (the page checks), under Store orders.
-            "dash.store_forecast": "dash.store_orders",
+            "dash.store_forecast": "dash.store_orders", "dash.store_forecast_like": "dash.store_orders",
             **{f"dash.{p}": "dash.store_orders" for p in ("store_order_new", "store_order", "store_order_make",
                                                           "store_order_cancel", "store_pars")},
             "dash.credit_notes": "dash.sales", "dash.credit_detail": "dash.sales", "dash.sales_order_credit": "dash.sales",
@@ -1666,7 +1666,12 @@ def init_app(app):
             import attention
             with app.app_context():
                 attention.send_daily(app)
-        scheduler = SyncScheduler(syncer, cfg["SYNC_INTERVAL_MINUTES"], after=morning_email)
+
+        def after_sync():
+            morning_email()
+            import reorder_pages
+            reorder_pages.refresh_forecast(app)  # the store forecast learns the orders just synced
+        scheduler = SyncScheduler(syncer, cfg["SYNC_INTERVAL_MINUTES"], after=after_sync)
         store.mark_interrupted()
     store_client = LocalStoreClient(store, live=client, today_fn=today_fn,
                                     fetch_snapshot=syncer.fetch_snapshot if syncer else None)

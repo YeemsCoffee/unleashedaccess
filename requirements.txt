@@ -5,5 +5,7 @@ psycopg[binary,pool]>=3.1
 tzdata
 # Production web server for hosting (Linux); `python run.py` is fine on your own computer.
 gunicorn>=21
-# The trained store-order model (forecast_ml.py). Without it the rule-based forecast carries on alone.
+# The trained store-order models (forecast_ml.py). Without it the rule-based forecast carries on alone.
 numpy>=1.26
+# Its boosted kind (gradient-boosted trees) is trained with scikit-learn; only training loads it.
+scikit-learn>=1.4

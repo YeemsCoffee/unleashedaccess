@@ -79,7 +79,7 @@
   {% endif %}
   {% endif %}
   {% if sales and forecast_note is defined and forecast_note is not none %}
-  <p class="recon recon-ok">✓ Filled in from the store forecast{{ ' (the trained model)' if forecast_note[1] == 'trained' else ' (the rules)' }}:
+  <p class="recon recon-ok">✓ Filled in from the store forecast ({{ {'rules': 'the rules', 'simple': 'the simple model', 'boosted': 'the boosted model', 'like': 'borrowed from another store'}.get(forecast_note[1], 'the rules') }}):
     {{ forecast_note[0] }} product{{ 's' if forecast_note[0] != 1 }} this store is expected to order next. Check each quantity, then make the
     order. Nothing is made until you do.</p>
   {% endif %}

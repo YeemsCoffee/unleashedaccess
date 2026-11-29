@@ -1,36 +1,56 @@
-"""A trained model of what a store will order next, learning alongside the rules in forecast.py.
+"""Trained models of what a store will order next, learning alongside the rules in forecast.py.
 
-The rules (forecast.py) are fixed arithmetic: smoothing and counting. This is fitted to the data:
-its weights are worked out from every past order of every store, so it can pick up what the rules
-have no place for: that a longer gap since the last order means a bigger one, that a product is
-ordered more toward the end of the year, that the rules run a little low for one kind of product.
+The rules (forecast.py) are fixed arithmetic: smoothing and counting, one store at a time. These
+are fitted to the data, on every store at once, so what one store's orders show helps read
+another's, and a store that has just opened is read with what the others have taught.
 
-It is two small models, trained together on one row for each product on each past order:
+Each is two models, trained together on one row for each product on each past order:
 
-  - **Whether** a product is on the order: a logistic regression. What it's given: how often the
-    product has been on the last 5, 10 and 20 orders and on orders made that day of the week, how
-    many orders since it last was against how far apart it usually comes, whether the rules call
-    it due, how long since the store's last order against its usual gap (and whether this
-    product has gone with long gaps before), how long since the product was last ordered, whether it's being ordered more or less lately, the day of the week
-    and the time of year.
-  - **How much** when it is: a ridge regression on where the size falls in the product's own
-    range (so one model serves a product ordered in 2s and one in 40s, and a product always
-    ordered in 5s stays at 5), given its last sizes, its
-    size on that weekday, the gap (and how much this product's size has followed the gap before:
-    milk does, cups don't), the trend, the day of the week and the time of year.
+  - **Whether** a product is on the order, as a chance from 0 to 1.
+  - **How much** when it is, as where the size falls in the product's own range (so one model
+    serves a product ordered in 2s and one in 40s, and a product always ordered in 5s stays at 5).
 
-Both are trained on all the stores at once (what's true of one store's ordering mostly is of
-another's, and there's more to learn from), up to 78 weeks back. It's trained again whenever
-there are orders it hasn't seen, and kept in the database between.
+What they're given, for a product on an order made on a day:
 
-**How right it's been** is measured the same way as the rules', on the same orders: for each of
-a store's last orders the model is trained only on orders made before that day, then asked.
+  - The store's own record of it: how often it's been on the last 5, 10 and 20 orders and on
+    orders made that weekday; how many orders since it last was against how far apart it usually
+    comes; whether the rules call it due; its last sizes and its size that weekday; whether it's
+    being ordered more or less lately; and how much of its last order should be left, at the
+    rate the store goes through it.
+  - The gap since the store's last order against its usual gap, and what this product has done
+    with long gaps before (milk follows the gap, cups don't).
+  - The chain: how often the *other* stores have had it on their orders lately, whether they're
+    ordering more or less of it than a month ago (a season or a promotion shows there first), and
+    what size it would be here if this store took it like they do, for its size.
+  - How many orders the store has made (a new store's own record counts for less), the day of the
+    week and the time of year.
 
-Needs numpy; without it the rules carry on alone.
+Two kinds are trained, and scored against the same orders as the rules:
+
+  - **simple**: a logistic regression and a ridge regression (numpy). Steady on little data, and
+    its weights can be read.
+  - **boosted**: gradient-boosted trees (scikit-learn's HistGradientBoosting, 150 small trees
+    each). They find what the simple one can't say: "this matters only for big stores, only on
+    Fridays". They need more data to be worth it, so they're trained once there are 2,000 product
+    lines to learn from. The trees are kept as plain numbers and read back with numpy, so only
+    training needs scikit-learn: the pages never load it.
+
+They're trained again whenever there are orders they haven't seen: after each sync, in the
+background, and kept in the database between (as JSON, never anything executable). A page opened
+before that's done uses the last ones and says so.
+
+**How right they've been** is measured the same way as the rules', on the same orders: each
+store's last orders, each forecast made by models trained only on orders from before it (the
+orders are taken in up to 6 batches, oldest first, each batch read by models trained on what
+came before the batch).
+
+Needs numpy, and scikit-learn for the boosted kind; without them the rest carries on.
 """
+import bisect
 import datetime as dt
 import hashlib
 import json
+import logging
 import math
 import statistics
 import threading
@@ -39,29 +59,44 @@ import forecast
 from unleashed.store import utc_now
 
 TRAIN_WEEKS = 78
-MIN_ROWS = 150         # product-on-order rows before anything is trained
-MIN_ORDERED = 40       # ... and rows where the product was ordered
-RIDGE = 1.0            # how hard the weights are held toward nothing (per feature, after scaling)
+MIN_ROWS = 150          # product-on-order rows before anything is trained
+MIN_ORDERED = 40        # ... and rows where the product was ordered
+MIN_BOOSTED_ROWS = 2000  # ... and before the boosted kind is
+RIDGE = 1.0             # how hard the simple kind's weights are held toward nothing (after scaling)
 THRESHOLDS = (0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
+MAX_REFITS = 6          # the batches the check's orders are taken in
+CHAIN_DAYS = 56         # how far back the other stores are read
+BOOSTING = {"max_iter": 150, "learning_rate": 0.06, "max_leaf_nodes": 12, "min_samples_leaf": 25,
+            "l2_regularization": 1.0, "early_stopping": False, "random_state": 0}
 MODEL_NAME = "store-orders"
-VERSION = 1            # a change to the features or the fitting: models kept from before are trained again
+VERSION = 2             # a change to what's given or the fitting: models kept from before are trained again
+KINDS = ("simple", "boosted")
+KIND_NAMES = {"rules": "the rules", "simple": "the simple model", "boosted": "the boosted model"}
 
 WEEKDAYS = [f"weekday_{d}" for d in forecast.DAY_NAMES]
 ON_ORDER = ["on_last_5", "on_last_10", "on_last_20", "on_that_weekday", "rules_due", "orders_since",
-            "usual_interval", "overdue_by", "gap", "gap_lift", "days_since", "trend", "season_sin", "season_cos"] + WEEKDAYS
-SIZE = ["last_size", "last_3_sizes", "weekday_size", "gap", "gap_pull", "days_since", "trend", "season_sin",
-        "season_cos"] + WEEKDAYS
+            "usual_interval", "overdue_by", "gap", "gap_lift", "days_since", "cover_left", "trend", "chain_on", "chain_trend",
+            "store_orders", "season_sin", "season_cos"] + WEEKDAYS
+SIZE = ["last_size", "last_3_sizes", "weekday_size", "gap", "gap_pull", "days_since", "cover_left", "trend", "chain_size",
+        "chain_trend", "season_sin", "season_cos"] + WEEKDAYS
 LABELS = {"on_last_5": "on most of the last 5 orders", "on_last_10": "on most of the last 10 orders",
           "on_last_20": "on most of the last 20 orders", "on_that_weekday": "usually on orders made that day of the week",
           "rules_due": "the rules call it due", "orders_since": "many orders since it was last on one",
           "usual_interval": "it usually comes many orders apart", "overdue_by": "past its usual number of orders apart",
           "gap": "a long gap since the store's last order",
           "gap_lift": "a long gap, for a product that's been ordered after long gaps before",
-          "gap_pull": "a long gap, for a product ordered in bigger sizes after one", "days_since": "a long time since it was last ordered",
-          "trend": "ordered more lately than before", "season_sin": "the time of year", "season_cos": "the time of year",
+          "gap_pull": "a long gap, for a product ordered in bigger sizes after one",
+          "days_since": "a long time since it was last ordered",
+          "cover_left": "its last order should still be lasting, at the rate the store goes through it",
+          "trend": "ordered more lately than before", "chain_on": "the other stores have it on most of their orders",
+          "chain_trend": "the other stores are ordering more of it than a month ago",
+          "chain_size": "the other stores order it in bigger sizes, for their size",
+          "store_orders": "the store has a long record of orders",
+          "season_sin": "the time of year", "season_cos": "the time of year",
           "last_size": "its last order was a big one", "last_3_sizes": "its last 3 orders were big ones",
           "weekday_size": "it's ordered in bigger sizes that day of the week",
           **{f"weekday_{d}": f"the order is made on a {d}" for d in forecast.DAY_NAMES}}
+log = logging.getLogger(__name__)
 
 
 class NotTrained(Exception):
@@ -72,11 +107,11 @@ def _numpy():
     try:
         import numpy
     except ImportError:  # the rules carry on alone
-        raise NotTrained("The trained model needs numpy, which isn't installed here (it's in requirements.txt).") from None
+        raise NotTrained("The trained models need numpy, which isn't installed here (it's in requirements.txt).") from None
     return numpy
 
 
-# ---------------------------------------------------------------- what the model is given
+# ---------------------------------------------------------------- what the models are given
 
 def _ratio(a, b, low=-3.0, high=3.0):
     """log(a / b), held between `low` and `high`; 0 when either isn't known."""
@@ -85,13 +120,72 @@ def _ratio(a, b, low=-3.0, high=3.0):
     return max(low, min(high, math.log(a / b)))
 
 
-def product_rows(history, on_day):
-    """One row for each product the store has ordered lately, as the model sees it for an order
+def chain_index(orders_by_store):
+    """Every store's orders laid out to be read quickly as of any day: {"stores": {store: (order
+    dates, units ordered up to each)}, "products": {code: {store: (dates it was ordered, quantity
+    up to each)}}}."""
+    index = {"stores": {}, "products": {}}
+    for store, orders in orders_by_store.items():
+        dates, units, by_product = [], [0.0], {}
+        for o in orders:
+            dates.append(o["date"])
+            units.append(units[-1] + sum(o["lines"].values()))
+            for code, qty in o["lines"].items():
+                when, total = by_product.setdefault(code, ([], [0.0]))
+                when.append(o["date"])
+                total.append(total[-1] + qty)
+        index["stores"][store] = (dates, units)
+        for code, found in by_product.items():
+            index["products"].setdefault(code, {})[store] = found
+    return index
+
+
+def _between(found, start, end):
+    """(how many, their total) of a (dates, running total) pair from `start` up to, not on, `end`."""
+    dates, total = found
+    a, b = bisect.bisect_left(dates, start), bisect.bisect_left(dates, end)
+    return b - a, total[b] - total[a]
+
+
+def chain_view(index, store, code, on_day):
+    """What the other stores have done with a product in the CHAIN_DAYS before `on_day`: {"on":
+    the share of their orders it was on, "trend": log of what they ordered in the last 4 weeks
+    against the 4 before (from the stores open through both), "size": its average size on their
+    orders, "basket": the average units on one of their orders}; None when no other store has
+    ordered in that time."""
+    start, middle = on_day - dt.timedelta(days=CHAIN_DAYS), on_day - dt.timedelta(days=CHAIN_DAYS // 2)
+    orders = with_it = quantity = units = recent = before = 0
+    by_store = index["products"].get(code) or {}
+    for other, record in index["stores"].items():
+        if other == store:
+            continue
+        n, basket = _between(record, start, on_day)
+        if not n:
+            continue
+        orders += n
+        units += basket
+        if other in by_store:
+            k, qty = _between(by_store[other], start, on_day)
+            with_it += k
+            quantity += qty
+            if record[0][0] <= start:  # open through both halves
+                recent += _between(by_store[other], middle, on_day)[1]
+                before += _between(by_store[other], start, middle)[1]
+    if not orders:
+        return None
+    size = quantity / with_it if with_it else None
+    cushion = 1 + (size or 0)
+    return {"on": with_it / orders, "trend": _ratio(recent + cushion, before + cushion, -2.0, 2.0), "size": size,
+            "basket": units / orders}
+
+
+def product_rows(history, on_day, chain=None, store=None):
+    """One row for each product the store has ordered lately, as the models see it for an order
     made on `on_day` after `history` (its orders before, oldest first): [{"product_code",
     "description", "on_order": [..ON_ORDER], "size": [..SIZE], "base": its usual size, "spread":
-    how much its size varies (the size model answers in these: where in the product's own range
-    this order falls, so a product always ordered in 5s stays at 5), "whole", "rules": the rules'
-    quantity}]. [] with too little history."""
+    how much its size varies (the size model answers in these), "whole", "rules": the rules'
+    quantity}]. `chain`, `store`: chain_index() and which store this is, for what the other
+    stores show (nothing when left out). [] with too little history."""
     rules = forecast.predict(history, on_day)
     if not rules:
         return []
@@ -108,6 +202,8 @@ def product_rows(history, on_day):
     # The gap before each of the last orders, on the same scale: what each product did with it.
     gaps = [_ratio(max((b["date"] - a["date"]).days, 0.5), usual_gap) for a, b in zip(run, run[1:])]
     usual = sum(gaps) / len(gaps) if gaps else 0.0
+    basket = sum(sum(o["lines"].values()) for o in run[-20:]) / len(run[-20:])
+    seen = math.log1p(min(len(history), 200))
     rows = []
     for r in rules:
         code = r["product_code"]
@@ -124,6 +220,11 @@ def product_rows(history, on_day):
         before = sum(o["lines"].get(code, 0) for o in run if before_from <= o["date"] < recent_from)
         trend = _ratio(recent + base, before + base, -2.0, 2.0)
         days_since = _ratio(max((on_day - r["last_date"]).days, 0.5), every * usual_gap)
+        # How long its last order should last at the rate the store goes through it, less how
+        # long ago that was: what should be left on the shelf, in the store's usual gaps.
+        days = max((run[-1]["date"] - run[0]["date"]).days, 1)
+        rate = (sum(sizes) - sizes[-1]) / days if len(sizes) > 1 else 0.0
+        cover_left = max(-4.0, min(4.0, (r["last_qty"] / rate - (on_day - r["last_date"]).days) / usual_gap)) if rate > 0 else 0.0
         # This product and the gap, so far: is it on orders that follow long gaps (lift), and is
         # it ordered bigger after one (pull: 1 is "twice the gap, twice as much")?
         with_it = [g for g, o in zip(gaps, run[1:]) if code in o["lines"]]
@@ -145,36 +246,78 @@ def product_rows(history, on_day):
             """A size against its usual, in the product's own spreads."""
             return max(-3.0, min(3.0, value / spread))
 
+        # The other stores: how often they have it, whether that's moving, and its size there
+        # brought to this store's scale (its orders against theirs, in units).
+        others = chain_view(chain, store, code, on_day) if chain is not None else None
+        chain_on = others["on"] if others else share(run[-20:])
+        chain_trend = others["trend"] if others else 0.0
+        chain_size = 0.0
+        if others and others["size"] and others["basket"]:
+            chain_size = within(_ratio(others["size"] * basket / others["basket"], base))
         rows.append({
             "product_code": code, "description": r["description"], "base": base, "spread": spread, "whole": r["whole"],
             "rules": r["qty"],
             "on_order": [share(run[-5:]), share(run[-10:]), share(run[-20:]), that_day, 1.0 if r["qty"] else 0.0,
                          math.log1p(min(r["since"], 30)), math.log1p(min(every, 30)),
-                         _ratio(r["since"] + 1, every, -2.0, 2.0), gap, lift * (gap - usual), days_since, trend]
-                        + season + weekday,
+                         _ratio(r["since"] + 1, every, -2.0, 2.0), gap, lift * (gap - usual), days_since, cover_left, trend,
+                         chain_on, chain_trend, seen] + season + weekday,
             "size": [within(_ratio(sizes[-1], base)), within(_ratio(sum(sizes[-3:]) / len(sizes[-3:]), base)),
                      within(_ratio(sum(day_sizes) / len(day_sizes), base)) if day_sizes else 0.0, gap,
-                     within(pull * (gap - middle)), days_since, trend]
+                     within(pull * (gap - middle)), days_since, cover_left, trend, chain_size, chain_trend]
                     + season + weekday})
     return rows
 
 
-def training_rows(orders_by_store):
-    """Every past order of every store as the model would have seen it the day it was made, with
+def training_rows(orders_by_store, chain=None):
+    """Every past order of every store as the models would have seen it the day it was made, with
     what was ordered: [{**product_rows() row, "store", "date", "numbers", "ordered": qty or 0}],
     oldest first. An order with too few before it isn't one."""
+    chain = chain_index(orders_by_store) if chain is None else chain
     rows = []
     for store, orders in orders_by_store.items():
         for i in range(forecast.MIN_ORDERS, len(orders)):
             order = orders[i]
-            for row in product_rows(orders[:i], order["date"]):
+            for row in product_rows(orders[:i], order["date"], chain, store):
                 rows.append(dict(row, store=store, date=order["date"], numbers=order["numbers"],
                                  ordered=float(order["lines"].get(row["product_code"], 0))))
     rows.sort(key=lambda r: r["date"])
     return rows
 
 
-# ---------------------------------------------------------------- fitting
+def _enough(rows, least=MIN_ROWS):
+    ordered = [r for r in rows if r["ordered"] > 0]
+    if len(rows) < least or len(ordered) < MIN_ORDERED:
+        raise NotTrained(f"Still gathering: {len(rows):,} product lines on past orders so far "
+                         f"({len(ordered):,} ordered), and it needs {least:,} ({MIN_ORDERED} ordered) to train on.")
+    return ordered
+
+
+def _targets(np, rows, ordered):
+    """(whether each row's product was ordered, where each ordered one's size fell in its range)."""
+    return (np.array([1.0 if r["ordered"] > 0 else 0.0 for r in rows]),
+            np.array([max(-3.0, min(3.0, _ratio(r["ordered"], r["base"]) / r["spread"])) for r in ordered]))
+
+
+def _sizes(np, rows, place):
+    """Sizes from where the size model places each row in its product's range."""
+    sizes = np.array([r["base"] for r in rows]) * np.exp(np.array([r["spread"] for r in rows]) * np.clip(place, -3.0, 3.0))
+    return np.array([max(round(s), 1) if r["whole"] else round(s, 2) for s, r in zip(sizes.tolist(), rows)], dtype=float)
+
+
+def _threshold(np, chance, sizes, rows):
+    """How sure a model has to be to expect a product: whichever line got the most of these orders right."""
+    actual = np.array([r["ordered"] for r in rows])
+    best = (-1.0, 0.5)
+    for t in THRESHOLDS:
+        guess = np.where(chance >= t, sizes, 0.0)
+        most = np.maximum(guess, actual).sum()
+        right = np.minimum(guess, actual).sum() / most if most else 0.0
+        if right > best[0] + 1e-9:
+            best = (right, t)
+    return best[1]
+
+
+# ---------------------------------------------------------------- the simple kind
 
 def _scaled(np, x, mean=None, std=None):
     """The columns of `x` on one scale (so one ridge serves them all), with a 1 in front."""
@@ -185,17 +328,14 @@ def _scaled(np, x, mean=None, std=None):
 
 
 def fit(rows):
-    """The two models fitted to `rows` (training_rows()): {"on_order": {"w", "mean", "std"},
-    "size": {...}, "threshold", "rows", "ordered"}, every number a plain float. NotTrained when
-    there's too little to fit."""
+    """The simple kind fitted to `rows` (training_rows()): {"kind": "simple", "on_order": {"w",
+    "mean", "std"}, "size": {...}, "threshold", "rows", "ordered"}, every number a plain float.
+    NotTrained when there's too little to fit."""
     np = _numpy()
-    ordered = [r for r in rows if r["ordered"] > 0]
-    if len(rows) < MIN_ROWS or len(ordered) < MIN_ORDERED:
-        raise NotTrained(f"Still gathering: {len(rows)} product lines on past orders so far "
-                         f"({len(ordered)} ordered), and it needs {MIN_ROWS} ({MIN_ORDERED} ordered) to train on.")
+    ordered = _enough(rows)
+    y, ys = _targets(np, rows, ordered)
     # Whether it's on the order: logistic regression, by Newton's method, held toward nothing.
     x, mean, std = _scaled(np, np.array([r["on_order"] for r in rows], dtype=float))
-    y = np.array([1.0 if r["ordered"] > 0 else 0.0 for r in rows])
     hold = np.eye(x.shape[1]) * RIDGE
     hold[0, 0] = 0.0  # not the constant
     w = np.zeros(x.shape[1])
@@ -206,43 +346,123 @@ def fit(rows):
         if np.abs(step).max() < 1e-7:
             break
     on_order = {"w": w.tolist(), "mean": mean.tolist(), "std": std.tolist()}
-    # How much when it is: ridge regression on the size against its usual size.
+    # How much when it is: ridge regression on where the size falls in the product's range.
     xs, mean, std = _scaled(np, np.array([r["size"] for r in ordered], dtype=float))
-    ys = np.array([max(-3.0, min(3.0, _ratio(r["ordered"], r["base"]) / r["spread"])) for r in ordered])
     hold = np.eye(xs.shape[1]) * RIDGE
     hold[0, 0] = 0.0
     ws = np.linalg.solve(xs.T @ xs + hold, xs.T @ ys)
-    model = {"on_order": on_order, "size": {"w": ws.tolist(), "mean": mean.tolist(), "std": std.tolist()},
+    model = {"kind": "simple", "on_order": on_order, "size": {"w": ws.tolist(), "mean": mean.tolist(), "std": std.tolist()},
              "threshold": 0.5, "rows": len(rows), "ordered": len(ordered)}
-    # How sure it has to be to expect a product: whichever line got the most of these orders right.
     chance, sizes = _answers(np, model, rows)
-    actual = np.array([r["ordered"] for r in rows])
-    best = (-1.0, 0.5)
-    for t in THRESHOLDS:
-        guess = np.where(chance >= t, sizes, 0.0)
-        most = np.maximum(guess, actual).sum()
-        right = np.minimum(guess, actual).sum() / most if most else 0.0
-        if right > best[0] + 1e-9:
-            best = (right, t)
-    model["threshold"] = best[1]
+    model["threshold"] = _threshold(np, chance, sizes, rows)
     return model
 
 
-def _answers(np, model, rows):
-    """(the chance each row's product is on the order, its size if it is) as arrays."""
+def _simple_answers(np, model, rows):
     part = model["on_order"]
     x, _, _ = _scaled(np, np.array([r["on_order"] for r in rows], dtype=float), np.array(part["mean"]), np.array(part["std"]))
     chance = 1.0 / (1.0 + np.exp(-np.clip(x @ np.array(part["w"]), -30, 30)))
     part = model["size"]
     x, _, _ = _scaled(np, np.array([r["size"] for r in rows], dtype=float), np.array(part["mean"]), np.array(part["std"]))
-    sizes = np.array([r["base"] for r in rows]) * np.exp(
-        np.array([r["spread"] for r in rows]) * np.clip(x @ np.array(part["w"]), -3.0, 3.0))
-    sizes = np.array([max(round(s), 1) if r["whole"] else round(s, 2) for s, r in zip(sizes.tolist(), rows)], dtype=float)
-    return chance, sizes
+    return chance, _sizes(np, rows, x @ np.array(part["w"]))
+
+
+def learned(model, count=6):
+    """What weighs most in whether the simple kind expects a product, in words: [{"label", "more":
+    True when it makes it more likely, "weight"}], the heaviest first (each on the same scale)."""
+    weights = sorted(zip(ON_ORDER, model["on_order"]["w"][1:]), key=lambda nw: -abs(nw[1]))
+    out, seen = [], set()
+    for name, w in weights:
+        label = LABELS[name]
+        if label in seen or abs(w) < 0.05:
+            continue
+        seen.add(label)
+        out.append({"label": label, "more": w > 0, "weight": w})
+    return out[:count]
+
+
+# ---------------------------------------------------------------- the boosted kind
+
+def _given(np, rows):
+    """Everything a row carries, for the trees: both models' columns, its usual size and its spread."""
+    return np.array([r["on_order"] + r["size"] + [math.log(r["base"]), r["spread"]] for r in rows], dtype=float)
+
+
+def _trees(np, fitted):
+    """A fitted HistGradientBoosting model as plain numbers: {"base", "trees": [{"f": the column
+    each node splits on, "t": at what, "l"/"r": the nodes below, "v": a leaf's value, "leaf"}]}."""
+    trees = []
+    for stage in fitted._predictors:
+        nodes = stage[0].nodes
+        # A split can sit exactly on a value in the data, so it's kept to the last digit.
+        trees.append({"f": nodes["feature_idx"].astype(int).tolist(), "t": nodes["num_threshold"].astype(float).tolist(),
+                      "l": nodes["left"].astype(int).tolist(), "r": nodes["right"].astype(int).tolist(),
+                      "v": nodes["value"].astype(float).tolist(), "leaf": nodes["is_leaf"].astype(int).tolist()})
+    return {"base": float(np.ravel(fitted._baseline_prediction)[0]), "trees": trees}
+
+
+def _trees_say(np, kept, x):
+    """What kept trees add up to for each row of `x` (before any squashing to a chance)."""
+    out = np.full(x.shape[0], kept["base"], dtype=float)
+    for tree in kept["trees"]:
+        column, at, left, right = np.array(tree["f"]), np.array(tree["t"]), np.array(tree["l"]), np.array(tree["r"])
+        value, leaf = np.array(tree["v"]), np.array(tree["leaf"], dtype=bool)
+        node = np.zeros(x.shape[0], dtype=int)
+        for _ in range(64):
+            going = np.nonzero(~leaf[node])[0]
+            if not going.size:
+                break
+            at_node = node[going]
+            node[going] = np.where(x[going, column[at_node]] <= at[at_node], left[at_node], right[at_node])
+        out += value[node]
+    return out
+
+
+def fit_boosted(rows):
+    """The boosted kind fitted to `rows`: {"kind": "boosted", "on_order": trees, "size": trees,
+    "threshold", "rows", "ordered"}, plain numbers. NotTrained when there's too little, when
+    scikit-learn isn't installed, or when the trees don't read back the same as it made them."""
+    np = _numpy()
+    ordered = _enough(rows, MIN_BOOSTED_ROWS)
+    try:
+        from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+    except ImportError:
+        raise NotTrained("The boosted model needs scikit-learn, which isn't installed here (it's in "
+                         "requirements.txt).") from None
+    y, ys = _targets(np, rows, ordered)
+    if y.min() == y.max():
+        raise NotTrained("Every product has been on every order so far, so there's nothing to tell apart yet.")
+    x, xs = _given(np, rows), _given(np, ordered)
+    whether = HistGradientBoostingClassifier(**BOOSTING).fit(x, y)
+    how_much = HistGradientBoostingRegressor(**BOOSTING).fit(xs, ys)
+    model = {"kind": "boosted", "on_order": _trees(np, whether), "size": _trees(np, how_much), "threshold": 0.5,
+             "rows": len(rows), "ordered": len(ordered)}
+    # The trees are read back here with numpy alone; they have to say what scikit-learn says.
+    check = slice(0, min(len(rows), 500))
+    if np.abs(_trees_say(np, model["on_order"], x[check]) - whether.decision_function(x[check])).max() > 1e-5 or \
+            np.abs(_trees_say(np, model["size"], xs[:500]) - how_much.predict(xs[:500])).max() > 1e-5:
+        raise NotTrained("The boosted model couldn't be kept: this version of scikit-learn stores its trees differently.")
+    return model
+
+
+def _boosted_answers(np, model, rows):
+    x = _given(np, rows)
+    chance = 1.0 / (1.0 + np.exp(-np.clip(_trees_say(np, model["on_order"], x), -30, 30)))
+    return chance, _sizes(np, rows, _trees_say(np, model["size"], x))
+
+
+FITTERS = {"simple": fit, "boosted": fit_boosted}
+
+
+# ---------------------------------------------------------------- asking a model
+
+def _answers(np, model, rows):
+    """(the chance each row's product is on the order, its size if it is) as arrays."""
+    return _boosted_answers(np, model, rows) if model.get("kind") == "boosted" else _simple_answers(np, model, rows)
 
 
 def answer(model, rows):
-    """What the model expects for `rows` (product_rows()): [{"product_code", "description", "qty"
+    """What a model expects for `rows` (product_rows()): [{"product_code", "description", "qty"
     (0: not expected), "chance" (0 to 1 that it's on the order), "size" (how much if it is)}],
     biggest first."""
     if not rows:
@@ -256,108 +476,156 @@ def answer(model, rows):
     return out
 
 
-def learned(model, count=6):
-    """What weighs most in whether a product is expected, in words: [{"label", "more": True when
-    it makes it more likely, "weight"}], the heaviest first (each feature on the same scale)."""
-    weights = sorted(zip(ON_ORDER, model["on_order"]["w"][1:]), key=lambda nw: -abs(nw[1]))
-    out, seen = [], set()
-    for name, w in weights:
-        label = LABELS[name]
-        if label in seen or abs(w) < 0.05:
-            continue
-        seen.add(label)
-        out.append({"label": label, "more": w > 0, "weight": w})
-    return out[:count]
+# ---------------------------------------------------------------- how right they've been
 
+def checked(rows, orders_by_store, count=forecast.CHECKED_ORDERS, fitter=fit, refits=MAX_REFITS):
+    """A kind of model against each store's last `count` orders, never trained on an order it's
+    asked about or any after it: {store: [{"date", "numbers", "score", "lines": [{"product_code",
+    "description", "predicted", "ordered"}]}]}, newest first.
 
-# ---------------------------------------------------------------- how right it's been
-
-def checked(rows, orders_by_store, count=forecast.CHECKED_ORDERS):
-    """The model against each store's last `count` orders, trained each time only on orders made
-    before that day: {store: [{"date", "numbers", "score", "lines": [{"product_code",
-    "description", "predicted", "ordered"}]}]}, newest first. Orders it had too little before to
-    train for are left out."""
-    found, fitted = {}, {}
-    for store, orders in orders_by_store.items():
+    The days those orders were made are taken in up to `refits` batches, oldest first; each
+    batch is read by a model trained on the orders from before the batch's first day. Orders
+    there was too little before to train for are left out."""
+    asked = {store: orders[max(forecast.MIN_ORDERS, len(orders) - count):] for store, orders in orders_by_store.items()}
+    days = sorted({o["date"] for orders in asked.values() for o in orders})
+    size = max(math.ceil(len(days) / max(refits, 1)), 1)
+    model_for = {}
+    for start in range(0, len(days), size):
+        batch = days[start:start + size]
+        try:
+            model = fitter([r for r in rows if r["date"] < batch[0]])
+        except NotTrained:
+            model = None
+        model_for.update({day: model for day in batch})
+    by_order = {}
+    for r in rows:
+        by_order.setdefault((r["store"], r["date"]), []).append(r)
+    found = {}
+    for store, orders in asked.items():
         found[store] = []
-        for order in reversed(orders[max(forecast.MIN_ORDERS, len(orders) - count):]):
-            day = order["date"]
-            if day not in fitted:
-                try:
-                    fitted[day] = fit([r for r in rows if r["date"] < day])
-                except NotTrained:
-                    fitted[day] = None
-            asked = [r for r in rows if r["store"] == store and r["date"] == day]
-            if fitted[day] is None or not asked:
+        for order in reversed(orders):
+            model, given = model_for.get(order["date"]), by_order.get((store, order["date"]))
+            if model is None or not given:
                 continue
-            guess = answer(fitted[day], asked)
+            guess = answer(model, given)
             by_code = {g["product_code"]: g for g in guess}
             lines = [{"product_code": c, "description": order["names"].get(c) or (by_code.get(c) or {}).get("description") or c,
                       "predicted": (by_code.get(c) or {}).get("qty", 0), "ordered": order["lines"].get(c, 0)}
                      for c in sorted(set(order["lines"]) | {c for c, g in by_code.items() if g["qty"]})]
-            found[store].append({"date": day, "numbers": order["numbers"], "score": forecast.score(guess, order["lines"]),
-                                 "lines": lines})
+            found[store].append({"date": order["date"], "numbers": order["numbers"],
+                                 "score": forecast.score(guess, order["lines"]), "lines": lines})
+    return found
+
+
+def train(orders_by_store, count=forecast.CHECKED_ORDERS):
+    """Train both kinds on every store's orders and check each against every store's last ones:
+    {"rows", "ordered", "orders", "stores", "first", "last" (ISO dates), "simple": {"model",
+    "checked": {store: [...]}, "accuracy": {store: average score or None}, "learned", "problem":
+    None}, "boosted": {"model" or None, "checked", "accuracy", "problem": why there isn't one}}.
+    NotTrained when there's too little for even the simple kind."""
+    rows = training_rows(orders_by_store)
+    dates = [o["date"] for orders in orders_by_store.values() for o in orders]
+    found = {"rows": len(rows), "ordered": sum(1 for r in rows if r["ordered"] > 0), "orders": len(dates),
+             "stores": sum(1 for orders in orders_by_store.values() if orders),
+             "first": min(dates).isoformat() if dates else None, "last": max(dates).isoformat() if dates else None}
+    for kind in KINDS:
+        try:
+            model = FITTERS[kind](rows)
+        except NotTrained as e:
+            if kind == "simple":
+                raise
+            found[kind] = {"model": None, "checked": {}, "accuracy": {}, "problem": str(e)}
+            continue
+        past = checked(rows, orders_by_store, count, FITTERS[kind])
+        found[kind] = {"model": model, "problem": None,
+                       "checked": {store: [dict(c, date=c["date"].isoformat()) for c in each] for store, each in past.items()},
+                       "accuracy": {store: (sum(c["score"] for c in each) / len(each) if each else None)
+                                    for store, each in past.items()}}
+    found["simple"]["learned"] = learned(found["simple"]["model"])
     return found
 
 
 # ---------------------------------------------------------------- kept between looks
 
 def fingerprint(orders_by_store):
-    """What the model was trained on, in a word: it changes when any store has an order it didn't."""
+    """What the models were trained on, in a word: it changes when any store has an order they didn't."""
     seen = [(store, [(o["date"].isoformat(), sorted(o["numbers"]), sorted(o["lines"].items())) for o in orders])
             for store, orders in sorted(orders_by_store.items())]
     return hashlib.sha256(json.dumps([VERSION, seen], default=str).encode()).hexdigest()[:32]
 
 
 class ForecastModels:
-    """The trained model and its check, kept in the database so every instance has the same one."""
+    """The trained models and their checks, kept in the database (as JSON) so every instance has
+    the same ones, and trained again in the background when there are orders they haven't seen."""
 
     def __init__(self, db):
         self.db = db
         self.training = threading.Lock()
+        self.worker = None
+        self.failed = {}  # {the orders' mark: why training on them failed}, so it isn't tried over and over
 
     def get(self, name=MODEL_NAME):
         rows = self.db.query("SELECT * FROM forecast_models WHERE name = ?", (name,))
         if not rows:
             return None
         try:
-            return dict(json.loads(rows[0]["payload"]), fingerprint=rows[0]["fingerprint"], trained_at=rows[0]["trained_at"])
+            found = json.loads(rows[0]["payload"])
         except ValueError:
             return None
+        if found.get("version") != VERSION:
+            return None
+        return dict(found, fingerprint=rows[0]["fingerprint"], trained_at=rows[0]["trained_at"])
 
     def save(self, found, mark, name=MODEL_NAME):
         with self.db.connect() as conn:
             conn.execute("DELETE FROM forecast_models WHERE name = ?", (name,))
             conn.execute("INSERT INTO forecast_models (name, fingerprint, trained_at, payload) VALUES (?, ?, ?, ?)",
-                         (name, mark, utc_now(), json.dumps(found, default=str)))
+                         (name, mark, utc_now(), json.dumps(dict(found, version=VERSION), default=str)))
 
-    def current(self, orders_by_store):
-        """The model for these orders: the one kept when it has seen them all, else trained now
-        (a second or two) and kept. NotTrained when it can't be."""
+    def _train(self, orders_by_store, mark):
+        with self.training:
+            kept = self.get()  # another request, or another instance, may have trained them meanwhile
+            if kept and kept["fingerprint"] == mark:
+                return kept
+            self.save(train(orders_by_store), mark)
+            return self.get()
+
+    def current(self, orders_by_store, wait=False):
+        """The models for these orders, with "stale": True when they haven't seen all of them yet.
+
+        Kept ones that have seen every order are given as they are. Otherwise they're trained:
+        now when there are none kept (or `wait`), else in the background while the last ones are
+        given, stale. NotTrained when they can't be."""
         mark = fingerprint(orders_by_store)
         kept = self.get()
         if kept and kept["fingerprint"] == mark:
-            return kept
-        with self.training:
-            kept = self.get()  # another request may have trained it meanwhile
-            if kept and kept["fingerprint"] == mark:
-                return kept
-            found = train(orders_by_store)
-            self.save(found, mark)
-            return self.get()
+            return dict(kept, stale=False)
+        if mark in self.failed:
+            if kept:
+                return dict(kept, stale=True)
+            raise NotTrained(self.failed[mark])
+        if kept is None or wait:
+            try:
+                return dict(self._train(orders_by_store, mark), stale=False)
+            except NotTrained as e:
+                self.failed = {mark: str(e)}
+                if kept:
+                    return dict(kept, stale=True)
+                raise
+        if self.worker is None or not self.worker.is_alive():
+            def work():
+                try:
+                    self._train(orders_by_store, mark)
+                except NotTrained as e:
+                    self.failed = {mark: str(e)}
+                except Exception as e:  # noqa: BLE001 (the last models, and the rules, carry on)
+                    log.warning("Training the store forecast failed: %s", e)
+                    self.failed = {mark: "The models couldn't be trained on the newest orders; the last ones are shown."}
+            self.worker = threading.Thread(target=work, name="forecast-training", daemon=True)
+            self.worker.start()
+        return dict(kept, stale=True)
 
-
-def train(orders_by_store):
-    """Train on every store's orders and check it against each store's last ones: {"model",
-    "checked": {store: [...]}, "accuracy": {store: average score or None}, "learned", "rows",
-    "ordered", "orders", "stores", "first", "last" (ISO dates)}."""
-    rows = training_rows(orders_by_store)
-    model = fit(rows)
-    past = checked(rows, orders_by_store)
-    dates = [o["date"] for orders in orders_by_store.values() for o in orders]
-    return {"model": model, "learned": learned(model), "rows": len(rows), "ordered": model["ordered"],
-            "orders": len(dates), "stores": sum(1 for orders in orders_by_store.values() if orders),
-            "first": min(dates).isoformat(), "last": max(dates).isoformat(),
-            "checked": {store: [dict(c, date=c["date"].isoformat()) for c in found] for store, found in past.items()},
-            "accuracy": {store: (sum(c["score"] for c in found) / len(found) if found else None)
-                         for store, found in past.items()}}
+    def finish(self, timeout=120):
+        """Wait for training in the background to end (for tests)."""
+        if self.worker is not None:
+            self.worker.join(timeout)

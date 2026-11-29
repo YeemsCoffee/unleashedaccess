@@ -4127,25 +4127,68 @@ class TeamAccountTests(unittest.TestCase):
         drafted = admin.get("/sales/new?customer=GDN-POS&forecast=1").get_data(as_text=True)
         self.assertIn("Filled in from the store forecast (the rules)", drafted)
         self.assertIn("Forecast: usually", drafted)
-        # The trained model beside the rules: kept in the database, trained again on a new order.
-        for text in ("Rules right", "Trained right", "% sure", "Draft from the trained model", "What the trained model goes by",
-                     "trained on"):
+        # The trained models beside the rules: kept in the database, trained again on a new order.
+        for text in ("Rules right", "Simple right", "Boosted right", "% sure", "Draft from the simple model",
+                     "What the simple model goes by", "trained on"):
             self.assertIn(text, page)
         models = self.app.extensions["forecast_models"]
         kept = models.get()
-        self.assertEqual(len(kept["checked"]["GDN-POS"]), 8)
-        self.assertTrue(0.3 < kept["accuracy"]["GDN-POS"] <= 1)
+        self.assertEqual(len(kept["simple"]["checked"]["GDN-POS"]), 8)
+        self.assertTrue(0.3 < kept["simple"]["accuracy"]["GDN-POS"] <= 1)
+        try:
+            import sklearn  # noqa: F401
+            boosted = True
+        except ImportError:
+            boosted = False
+        if boosted:  # gradient-boosted trees, kept as plain numbers
+            self.assertIsNone(kept["boosted"]["problem"])
+            self.assertEqual(len(kept["boosted"]["checked"]["GDN-POS"]), 8)
+            self.assertIn("Draft from the boosted model", page)
+        else:
+            self.assertIn("needs scikit-learn", kept["boosted"]["problem"])
         models.db.execute("UPDATE forecast_models SET trained_at = '2000-01-01 00:00:00'")
         admin.get("/store-orders/forecast")
         self.assertEqual(models.get()["trained_at"], "2000-01-01 00:00:00")  # nothing new: not trained again
+        # A new order: the page shows the last models at once and they learn it in the background.
         ds._sale(today, "GDN-POS", [("MILK-WHL-GAL", 3, 6.0)])
         ext["syncer"].sync()
-        admin.get("/store-orders/forecast")
+        meanwhile = admin.get("/store-orders/forecast").get_data(as_text=True)
+        self.assertIn("learning the newest orders now", meanwhile)
+        self.assertIn("Draft from the simple model", meanwhile)
+        models.finish()
         self.assertNotEqual(models.get()["trained_at"], "2000-01-01 00:00:00")
         self.assertNotEqual(models.get()["fingerprint"], kept["fingerprint"])
-        drafted = admin.get("/sales/new?customer=GDN-POS&forecast=trained").get_data(as_text=True)
-        self.assertIn("Filled in from the store forecast (the trained model)", drafted)
-        self.assertIn("Trained model: ", drafted)
+        self.assertNotIn("learning the newest orders now", admin.get("/store-orders/forecast").get_data(as_text=True))
+        for which, said, line in (("simple", "(the simple model)", "Simple model: "), ("trained", "(the simple model)", "Simple model: ")) + \
+                ((("boosted", "(the boosted model)", "Boosted model: "),) if boosted else ()):
+            drafted = admin.get(f"/sales/new?customer=GDN-POS&forecast={which}").get_data(as_text=True)
+            self.assertIn(f"Filled in from the store forecast {said}", drafted)
+            self.assertIn(line, drafted)
+        # After a sync the models are trained without anyone opening the page.
+        import reorder_pages
+        ds._sale(today, "GDN-POS", [("CRM-HVY-HG", 1, 9.0)])
+        ext["syncer"].sync()
+        mark = models.get()["fingerprint"]
+        reorder_pages.refresh_forecast(self.app)
+        self.assertNotEqual(models.get()["fingerprint"], mark)
+        # A store that has just opened has no orders to learn from: it's forecast like another, at a size.
+        ext["store"].set_state("cogs_stores", '["GDN-POS", "COM"]')
+        new = admin.get("/store-orders/forecast?store=COM").get_data(as_text=True)
+        self.assertIn("a new store", new)
+        self.assertIn("Forecast it like", new)
+        self.assertNotIn("Draft a sales order from this", new)
+        refused = admin.post("/store-orders/forecast/like", data={"store": "COM", "like": "COM", "scale": "60"}, follow_redirects=True)
+        self.assertIn("Choose another store", refused.get_data(as_text=True))
+        saved = admin.post("/store-orders/forecast/like", data={"store": "COM", "like": "GDN-POS", "scale": "50"}, follow_redirects=True)
+        new = saved.get_data(as_text=True)
+        for text in ("Like Gardena POS (daily sales) at 50%", "Draft a sales order from this", "Whole Milk 1 gal"):
+            self.assertIn(text, new)
+        drafted = admin.get("/sales/new?customer=COM&forecast=like").get_data(as_text=True)
+        self.assertIn("Filled in from the store forecast (borrowed from another store)", drafted)
+        self.assertIn("Like Gardena POS (daily sales) at 50%: ", drafted)
+        admin.post("/store-orders/forecast/like", data={"store": "COM", "like": ""})
+        self.assertNotIn("Draft a sales order from this", admin.get("/store-orders/forecast?store=COM").get_data(as_text=True))
+        admin.post("/store-orders/forecast/like", data={"store": "COM", "like": "GDN-POS", "scale": "50"})
         # Someone in Warehouse uses the plan and the schedules, and sees nothing of the forecast.
         self.app.extensions["profiles"].save(None, "Wh", ["warehouse"])
         temp = self._add(admin, "Wes", "wes@yeems.test", profile="Wh")
@@ -4158,11 +4201,14 @@ class TeamAccountTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 403)
         self.assertNotIn("Whole Milk", refused.get_data(as_text=True))
         self.assertNotIn("forecast", wes.get("/store-orders").get_data(as_text=True).lower())
-        for which in ("1", "trained"):
-            plain = wes.get(f"/sales/new?customer=GDN-POS&forecast={which}").get_data(as_text=True)
+        for customer, which in (("GDN-POS", "1"), ("GDN-POS", "simple"), ("GDN-POS", "boosted"), ("GDN-POS", "best"), ("COM", "like")):
+            plain = wes.get(f"/sales/new?customer={customer}&forecast={which}").get_data(as_text=True)
             self.assertNotIn("Filled in from the store forecast", plain)
             self.assertNotIn("Forecast: usually", plain)
-            self.assertNotIn("Trained model:", plain)
+            self.assertNotIn("model: ", plain)
+            self.assertNotIn("Like Gardena POS", plain)
+        self.assertEqual(wes.post("/store-orders/forecast/like", data={"store": "COM", "like": ""}).status_code, 403)
+        self.assertIn("Like Gardena POS", admin.get("/store-orders/forecast?store=COM").get_data(as_text=True))
 
     def test_waste_log_only_staff_record_waste_and_nothing_else(self):
         admin = self._admin_client()

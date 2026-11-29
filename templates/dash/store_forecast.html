@@ -2,14 +2,17 @@
 {% block title %}Store forecast{% endblock %}
 {% macro when(day) %}{{ day.strftime('%a %b') }} {{ day.day }}{% endmacro %}
 {% macro right(value) %}{{ '%.0f%%'|format(value * 100) if value is not none else '—' }}{% endmacro %}
+{% set titles = {'rules': 'Rules', 'simple': 'Simple', 'boosted': 'Boosted'} %}
 {% block content %}
 <div class="page-head">
   <h1>Store forecast <span class="pill pill-parked">Admins only</span></h1>
   <a href="{{ url_for('dash.store_orders') }}">← Store orders</a>
 </div>
-<p class="muted">What each store is expected to order next, learned from the sales orders made to it. Two forecasts run side by side and are
-  checked against the same orders: <strong>the rules</strong> (fixed arithmetic on the last {{ weeks }} weeks) and <strong>the trained model</strong>
-  (fitted to every store's orders, up to {{ train_weeks }} weeks back, and trained again whenever there's a new one). Only admins see this page.</p>
+<p class="muted">What each store is expected to order next, learned from the sales orders made to it. Three forecasts run side by side and are
+  checked against the same orders: <strong>the rules</strong> (fixed arithmetic on each store's last {{ weeks }} weeks), and two trained on every
+  store's orders together, up to {{ train_weeks }} weeks back: <strong>the simple model</strong> (regressions) and <strong>the boosted model</strong>
+  (gradient-boosted trees). The trained ones learn each new order after the next sync, and what the stores share helps a new one sooner.
+  Only admins see this page.</p>
 {% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
 {% if not stores %}
 <p class="recon recon-warn">! No stores yet. A store is an Unleashed customer ticked as a store under <a href="{{ url_for('dash.cogs_setup') }}">Settings → COGS</a>.</p>
@@ -18,32 +21,61 @@
   <div class="table-wrap"><table>
     <thead><tr><th>Store</th><th class="num">Orders read</th><th>Usually orders</th><th>Next order expected</th>
       <th class="num" title="How much of each of its last orders the rules would have got right">Rules right</th>
-      <th class="num" title="How much of each of its last orders the trained model would have got right, trained only on orders before each">Trained right</th></tr></thead>
+      <th class="num" title="... the simple model, trained only on orders from before each">Simple right</th>
+      <th class="num" title="... the boosted model, trained only on orders from before each">Boosted right</th></tr></thead>
     <tbody>
     {% for s in stores %}
     <tr class="{{ 'row-chosen' if s.code == chosen }}">
       <td><a href="{{ url_for('dash.store_forecast', store=s.code) }}"><strong>{{ s.name }}</strong></a></td>
       <td class="num">{{ s.orders }}</td>
       <td>{% if s.enough %}{% for d in s.usual_days %}{{ day_names[d] }}{{ ', ' if not loop.last }}{% endfor %}{% if s.gap %}
-        <span class="muted small">· about every {{ s.gap|qty }} day{{ 's' if s.gap != 1 }}</span>{% endif %}{% else %}<span class="muted">Still learning</span>{% endif %}</td>
+        <span class="muted small">· about every {{ s.gap|qty }} day{{ 's' if s.gap != 1 }}</span>{% endif %}
+        {% elif s.like %}<span class="muted">New: like {{ s.like.name }} at {{ '%.0f'|format(s.like.scale) }}%</span>
+        {% else %}<span class="muted">New: still learning</span>{% endif %}</td>
       <td>{% if s.next_date %}{{ when(s.next_date) }}{{ ' (today)' if s.next_date == today }}{% if s.late %} <span class="due-late small">late: it was expected sooner</span>{% endif %}{% else %}—{% endif %}</td>
       <td class="num">{% if s.better == 'rules' %}<strong>{{ right(s.accuracy) }}</strong>{% else %}{{ right(s.accuracy) }}{% endif %}</td>
-      <td class="num">{% if s.better == 'trained' %}<strong>{{ right(s.trained.accuracy) }}</strong>{% else %}{{ right(s.trained.accuracy if s.trained else none) }}{% endif %}</td>
+      {% for k in kinds %}<td class="num">{% set m = s.models.get(k) %}{% if s.better == k %}<strong>{{ right(m.accuracy) }}</strong>{% else %}{{ right(m.accuracy if m else none) }}{% endif %}</td>{% endfor %}
     </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  <p class="muted small">The trained model:
+  <p class="muted small">The trained models:
     {% if model.problem %}<span class="due-late">{{ model.problem }}</span>
     {% else %}trained on {{ model.orders }} order{{ 's' if model.orders != 1 }} to {{ model.stores }} store{{ 's' if model.stores != 1 }}
-    ({{ model.rows }} product lines, {{ model.first|d }} to {{ model.last|d }}), last {{ model.trained_at|local if model.trained_at else '' }}.
-    It expects a product when it's at least {{ '%.0f'|format(model.model.threshold * 100) }}% sure.{% endif %}</p>
+    ({{ '{:,}'.format(model.rows) }} product lines, {{ model.first|d }} to {{ model.last|d }}), last {{ model.trained_at|local if model.trained_at else '' }}.
+    {% if model.stale %}<strong>They're learning the newest orders now</strong>; open the page again in a moment for them.{% endif %}
+    {% if model.boosted and model.boosted.problem %}The boosted model isn't trained yet: {{ model.boosted.problem }}{% endif %}{% endif %}</p>
 </section>
 {% if store %}
 {% if not store.enough %}
-<section class="card"><h2>{{ store.name }}</h2>
-  <p>Still learning: {{ store.orders }} order{{ 's' if store.orders != 1 }} to {{ store.name }} in the last {{ weeks }} weeks. It needs at least {{ min_orders }}
-    before it says anything.</p></section>
+<section class="card">
+  <h2>{{ store.name }}: a new store</h2>
+  <p>{{ store.orders }} order{{ 's' if store.orders != 1 }} to {{ store.name }} so far. Its own forecast starts at {{ min_orders }}; from then the trained
+    models read it with what the other stores have taught them. Until then it can be forecast like another store, at a size.</p>
+  <form method="post" action="{{ url_for('dash.store_forecast_like') }}" class="filters">
+    <input type="hidden" name="store" value="{{ store.code }}">
+    <label>Forecast it like <select name="like"><option value="">Nothing yet</option>
+      {% for c, n in store.like_choices %}<option value="{{ c }}" {{ 'selected' if store.like and store.like.code == c }}>{{ n }}</option>{% endfor %}</select></label>
+    <label>At (% of its size) <input class="qty-input" type="number" name="scale" value="{{ '%.0f'|format(store.like.scale) if store.like else '100' }}" min="10" max="400" step="1" inputmode="numeric"></label>
+    <button class="btn">Save</button>
+  </form>
+  {% if not store.like_choices %}<p class="muted small">No other store has enough orders yet to borrow from.</p>{% endif %}
+  {% if store.like %}
+  {% if store.like.observed %}<p class="muted small">Its orders so far have been about <strong>{{ '%.0f'|format(store.like.observed) }}%</strong> of the size of
+    {{ store.like.name }}'s: something to set the percent by.</p>{% endif %}
+  <div class="reorder-head">
+    <div><h2>Like {{ store.like.name }} at {{ '%.0f'|format(store.like.scale) }}%: expected {{ when(store.like.next_date) }}</h2>
+      <p class="muted small">{{ store.like.name }}'s next order by {{ kind_names[store.like.source] }} (the one most right for it), at this store's size.</p></div>
+    <div class="run-actions">{% if store.like.lines %}<a class="btn btn-primary" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast='like') }}">Draft a sales order from this</a>{% endif %}</div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Product</th><th class="num">Expected here</th><th class="num">At {{ store.like.name }}</th></tr></thead>
+    <tbody>{% for l in store.like.lines %}<tr><td>{{ l.description }} <span class="muted small mono">{{ l.product_code }}</span></td>
+      <td class="num"><strong>{{ l.qty|qty }}</strong></td><td class="num">{{ l.theirs|qty }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">Nothing is expected on {{ store.like.name }}'s next order.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+</section>
 {% else %}
 <section class="card">
   <div class="reorder-head">
@@ -51,33 +83,34 @@
       <p class="muted small">From {{ store.orders }} orders, {{ when(store.first) }} to {{ when(store.last) }}.
         {% if store.ordered_today %}An order was already made today ({{ store.ordered_today.numbers|join(', ') }}), so this is the one after.{% endif %}
         {% if store.late %}<span class="due-late">Its last order was {{ when(store.last) }}: by its usual pattern one is overdue.</span>{% endif %}
-        {% if store.better %}<strong>{{ 'The trained model' if store.better == 'trained' else 'The rules' }}</strong> {{ 'has' if store.better == 'trained' else 'have' }} been more right for this store so far.{% endif %}</p></div>
+        {% if store.better %}<strong>{{ kind_names[store.better]|capitalize }}</strong> {{ 'have' if store.better == 'rules' else 'has' }} been most right for this store so far.{% endif %}</p></div>
     <div class="run-actions">
-      {% if store.lines %}<a class="btn {{ 'btn-primary' if store.better != 'trained' }}" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast='rules') }}">Draft from the rules</a>{% endif %}
-      {% if store.trained and store.trained.lines %}<a class="btn {{ 'btn-primary' if store.better == 'trained' }}" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast='trained') }}">Draft from the trained model</a>{% endif %}
+      {% if store.lines %}<a class="btn {{ 'btn-primary' if store.better in (none, 'rules') }}" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast='rules') }}">Draft from the rules</a>{% endif %}
+      {% for k in kinds if store.models.get(k) and store.models[k].lines %}<a class="btn {{ 'btn-primary' if store.better == k }}" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast=k) }}">Draft from {{ kind_names[k] }}</a>{% endfor %}
     </div>
   </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Product</th><th class="num" title="What the rules expect on the next order">Rules</th>
-      <th class="num" title="What the trained model expects, and how sure it is the product is on the order">Trained</th>
+      {% for k in kinds if store.models.get(k) %}<th class="num" title="What {{ kind_names[k] }} expects, and how sure it is the product is on the order">{{ titles[k] }}</th>{% endfor %}
       <th class="num" title="Its usual size on an order made that day of the week">Usual size</th>
       <th title="How many of the orders considered it was on">How often</th><th class="num" title="Average a week over the last 4 weeks, against the 4 before">A week lately</th><th>Last ordered</th></tr></thead>
     <tbody>
     {% for l in store.combined %}
-    <tr class="{{ 'row-warn' if store.trained and (l.rules == 0) != (l.trained == 0) }}"><td>{{ l.description }} <span class="muted small mono">{{ l.product_code }}</span></td>
+    {% set says = [l.rules > 0] %}{% for k in kinds if store.models.get(k) %}{% set _ = says.append(l[k] > 0) %}{% endfor %}
+    <tr class="{{ 'row-warn' if (true in says) and (false in says) }}"><td>{{ l.description }} <span class="muted small mono">{{ l.product_code }}</span></td>
       <td class="num">{% if l.rules %}<strong>{{ l.rules|qty }}</strong>{% else %}<span class="muted">—</span>{% endif %}</td>
-      <td class="num">{% if not store.trained %}<span class="muted">—</span>{% else %}{% if l.trained %}<strong>{{ l.trained|qty }}</strong>{% else %}<span class="muted">—</span>{% endif %}
-        {% if l.chance is not none %}<div class="muted small">{{ '%.0f'|format(l.chance * 100) }}% sure</div>{% endif %}{% endif %}</td>
+      {% for k in kinds if store.models.get(k) %}<td class="num">{% if l[k] %}<strong>{{ l[k]|qty }}</strong>{% else %}<span class="muted">—</span>{% endif %}
+        {% if l.chance.get(k) is not none %}<div class="muted small">{{ '%.0f'|format(l.chance[k] * 100) }}% sure</div>{% endif %}</td>{% endfor %}
       <td class="num">{{ l.usual|qty if l.usual is defined else '—' }}</td>
       <td>{% if l.on_orders is defined %}{{ l.on_orders }} of {{ l.of_orders }} orders{% else %}—{% endif %}</td>
       <td class="num">{% if l.weekly is defined %}{{ l.weekly|round(1)|qty }}{% if l.trend is not none and (l.trend >= 0.15 or l.trend <= -0.15) %} <span class="small {{ 'due-late' if l.trend > 0 else 'muted' }}">{{ '↑' if l.trend > 0 else '↓' }} {{ '%.0f'|format(l.trend|abs * 100) }}%</span>{% endif %}{% else %}—{% endif %}</td>
       <td class="nowrap">{% if l.last_date is defined %}{{ l.last_qty|qty }} on {{ when(l.last_date) }}{% else %}—{% endif %}</td></tr>
     {% else %}
-    <tr><td colspan="7" class="muted">Nothing is expected on the next order.</td></tr>
+    <tr><td colspan="8" class="muted">Nothing is expected on the next order.</td></tr>
     {% endfor %}
     </tbody>
   </table></div>
-  {% if store.trained %}<p class="muted small">A shaded line is one the two disagree about: one expects the product and the other doesn't.</p>{% endif %}
+  {% if store.models %}<p class="muted small">A shaded line is one they disagree about: one expects the product and another doesn't.</p>{% endif %}
   {% if store.neither %}
   <details class="forecast-more"><summary>{{ store.neither|length }} product{{ 's' if store.neither|length != 1 }} it orders that {{ "aren't" if store.neither|length != 1 else "isn't" }} expected on this one</summary>
   <div class="table-wrap"><table>
@@ -89,25 +122,30 @@
   {% endif %}
 </section>
 <section class="card">
-  <h2>How right they've been: rules {{ right(store.accuracy) }}{% if store.trained %}, trained {{ right(store.trained.accuracy) }}{% endif %}</h2>
+  <h2>How right they've been: rules {{ right(store.accuracy) }}{% for k in kinds if store.models.get(k) %}, {{ titles[k]|lower }} {{ right(store.models[k].accuracy) }}{% endfor %}</h2>
   <p class="muted small">Each of {{ store.name }}'s last orders, against what each forecast would have said the day before it was made (the trained
-    model trained only on orders made before that day). The score is how much of the order matched: a product missed, or one expected that
+    models trained only on orders from before it). The score is how much of the order matched: a product missed, or one expected that
     wasn't ordered, counts wholly against it. When one stays high, the store's orders can be drafted from it instead of waiting for its request.</p>
   {% for c in store.checked %}
-  {% set other = store.trained.checked.get(c.date) if store.trained else none %}
-  {% set theirs = {} %}{% if other %}{% for l in other.lines %}{% set _ = theirs.update({l.product_code: l.predicted}) %}{% endfor %}{% endif %}
+  {% set others = {} %}{% set theirs = {} %}
+  {% for k in kinds if store.models.get(k) and store.models[k].checked.get(c.date) %}
+    {% set other = store.models[k].checked[c.date] %}{% set _ = others.update({k: other}) %}{% set by = {} %}
+    {% for l in other.lines %}{% set _ = by.update({l.product_code: l.predicted}) %}{% endfor %}{% set _ = theirs.update({k: by}) %}
+  {% endfor %}
   {% set shown = c.lines|map(attribute='product_code')|list %}
   <details class="forecast-check" {{ 'open' if loop.first }}>
-    <summary><strong>{{ when(c.date) }}</strong> · {{ c.numbers|join(', ') }} · rules <span class="{{ 'due-late' if c.score < 0.6 }}">{{ right(c.score) }}</span>{% if other %},
-      trained <span class="{{ 'due-late' if other.score < 0.6 }}">{{ right(other.score) }}</span>{% endif %}</summary>
+    <summary><strong>{{ when(c.date) }}</strong> · {{ c.numbers|join(', ') }} · rules <span class="{{ 'due-late' if c.score < 0.6 }}">{{ right(c.score) }}</span>{% for k, other in others.items() %},
+      {{ titles[k]|lower }} <span class="{{ 'due-late' if other.score < 0.6 }}">{{ right(other.score) }}</span>{% endfor %}</summary>
     <div class="table-wrap"><table>
-      <thead><tr><th>Product</th><th class="num">Rules</th>{% if other %}<th class="num">Trained</th>{% endif %}<th class="num">Ordered</th></tr></thead>
+      <thead><tr><th>Product</th><th class="num">Rules</th>{% for k in others %}<th class="num">{{ titles[k] }}</th>{% endfor %}<th class="num">Ordered</th></tr></thead>
       <tbody>{% for l in c.lines %}<tr><td>{{ l.description }}</td>
         <td class="num {{ 'due-late' if l.predicted != l.ordered }}">{{ l.predicted|qty if l.predicted else '—' }}</td>
-        {% if other %}{% set t = theirs.get(l.product_code, 0) %}<td class="num {{ 'due-late' if t != l.ordered }}">{{ t|qty if t else '—' }}</td>{% endif %}
+        {% for k in others %}{% set t = theirs[k].get(l.product_code, 0) %}<td class="num {{ 'due-late' if t != l.ordered }}">{{ t|qty if t else '—' }}</td>{% endfor %}
         <td class="num">{{ l.ordered|qty if l.ordered else '—' }}</td></tr>{% endfor %}
-        {% if other %}{% for l in other.lines if l.product_code not in shown %}<tr><td>{{ l.description }}</td><td class="num">—</td>
-        <td class="num {{ 'due-late' if l.predicted != l.ordered }}">{{ l.predicted|qty if l.predicted else '—' }}</td><td class="num">{{ l.ordered|qty if l.ordered else '—' }}</td></tr>{% endfor %}{% endif %}</tbody>
+        {% set extra = [] %}{% for k, other in others.items() %}{% for l in other.lines if l.product_code not in shown and l.product_code not in extra|map(attribute='product_code')|list %}{% set _ = extra.append(l) %}{% endfor %}{% endfor %}
+        {% for l in extra %}<tr><td>{{ l.description }}</td><td class="num">—</td>
+        {% for k in others %}{% set t = theirs[k].get(l.product_code, 0) %}<td class="num {{ 'due-late' if t != l.ordered }}">{{ t|qty if t else '—' }}</td>{% endfor %}
+        <td class="num">{{ l.ordered|qty if l.ordered else '—' }}</td></tr>{% endfor %}</tbody>
     </table></div>
   </details>
   {% else %}
@@ -116,12 +154,12 @@
 </section>
 {% endif %}
 {% endif %}
-{% if not model.problem and model.learned %}
+{% if not model.problem and model.simple and model.simple.learned %}
 <section class="card">
-  <h2>What the trained model goes by</h2>
-  <p class="muted small">What weighs most in whether it expects a product on an order, across every store, heaviest first. It also sizes the order
-    from the product's last sizes, its size that day of the week, the gap since the store's last order, and the time of year.</p>
-  <ul class="attention-list">{% for l in model.learned %}<li>{{ 'More' if l.more else 'Less' }} likely when: {{ l.label }}</li>{% endfor %}</ul>
+  <h2>What the simple model goes by</h2>
+  <p class="muted small">What weighs most in whether it expects a product on an order, across every store, heaviest first. The boosted model is given the
+    same things and works out for itself how they combine (it has no short list to show).</p>
+  <ul class="attention-list">{% for l in model.simple.learned %}<li>{{ 'More' if l.more else 'Less' }} likely when: {{ l.label }}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 {% endif %}
