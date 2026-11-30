@@ -119,22 +119,33 @@ def stores_history(r):
     return sales, history
 
 
-def stores_sales(app, today):
-    """{store: {day: ...}}: the stores' sales from Square as far back as the models train, up to
-    yesterday (today's are still coming in). {} when Square isn't set up."""
+def stores_sales(app, today, now=None):
+    """{store: {day: ...}}: the stores' sales from Square as far back as the models train. Today's
+    count once the stores have closed (STORES_CLOSE_HOUR, and 45 minutes for the last of them to
+    be read); until then they're still coming in, and it's up to yesterday. `now`: the business's
+    local time (local_now() when left out). {} when Square isn't set up."""
     found = app.extensions["square"].by_store(today - dt.timedelta(weeks=forecast_ml.TRAIN_WEEKS + 6))
-    return {store: {day: v for day, v in days.items() if day < today} for store, days in found.items()}
+    now = now or local_now()
+    closed = dt.datetime.combine(today, dt.time(min(int(app.config.get("STORES_CLOSE_HOUR", 17)), 23))) + dt.timedelta(minutes=45)
+    last = today if now >= closed else today - dt.timedelta(days=1)
+    return {store: {day: v for day, v in days.items() if day <= last} for store, days in found.items()}
 
 
-def refresh_forecast(app):
-    """Train the store forecast's models on any orders they haven't seen (after each sync, in the
-    background, so the page doesn't wait for it)."""
+def refresh_forecast(app, force=False):
+    """Train the store forecast's models on what they haven't seen. It's called after each sync,
+    and trains at night: from FORECAST_TRAIN_HOUR (business time) on, when the stores have closed
+    and the day's orders are completed, so nothing half-entered is learned. Before that hour it
+    leaves the models alone, unless there are none yet or `force` (the Train now button)."""
     with app.app_context():
         try:
+            models = app.extensions["forecast_models"]
+            night = local_now().hour >= int(app.config.get("FORECAST_TRAIN_HOUR", 22))
+            if not (force or night or models.get() is None):
+                return
             r = app.extensions["unleashed"]["reports"]
             _, history = stores_history(r)
             if any(history.values()):
-                app.extensions["forecast_models"].current(history, wait=True, sales=stores_sales(app, r.today))
+                models.current(history, wait=True, sales=stores_sales(app, r.today))
         except forecast_ml.NotTrained:
             pass  # too little to train on yet; the page says so
         except Exception as e:  # noqa: BLE001 (the sync, and the rules, carry on)
@@ -384,7 +395,30 @@ def store_forecast():
                            store=next((s for s in stores if s["code"] == chosen), None), today=reports().today,
                            day_names=forecast.DAY_NAMES, weeks=forecast.HISTORY_WEEKS, min_orders=forecast.MIN_ORDERS,
                            train_weeks=forecast_ml.TRAIN_WEEKS, kinds=forecast_ml.KINDS, kind_names=forecast_ml.KIND_NAMES,
-                           boosted_rows=forecast_ml.MIN_BOOSTED_ROWS)
+                           boosted_rows=forecast_ml.MIN_BOOSTED_ROWS, training=_training(),
+                           train_hour=dt.time(min(int(current_app.config.get("FORECAST_TRAIN_HOUR", 22)), 23)))
+
+
+_forecast_work = {"thread": None}
+
+
+def _training():
+    working = _forecast_work["thread"]
+    return working is not None and working.is_alive()
+
+
+@bp.post("/store-orders/forecast/train")
+@admin_only
+def store_forecast_train():
+    """Have the trained models learn what they haven't seen now, not tonight. Admins only."""
+    import threading
+    if not _training():
+        app = current_app._get_current_object()
+        _forecast_work["thread"] = threading.Thread(target=refresh_forecast, args=(app, True), name="forecast-train-now",
+                                                    daemon=True)
+        _forecast_work["thread"].start()
+    flash("The models are training now, in the background. Open this page again in a minute for them.", "ok")
+    return redirect(url_for("dash.store_forecast", store=request.form.get("store") or None))
 
 
 @bp.post("/store-orders/forecast/like")

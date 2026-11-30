@@ -32,10 +32,14 @@ DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 def store_orders(sales_orders):
     """A store's orders as the forecast reads them, oldest first: one per day (two orders made
     the same day are one delivery's worth), [{"date", "numbers": [...], "lines": {code: qty},
-    "names": {code: description}}]. Deleted orders and empty ones are left out."""
+    "names": {code: description}}].
+
+    Only **completed** orders: one still parked or placed may yet be changed, and what's learned
+    from has to be what was really sent. An order counts from the moment it's completed. Deleted
+    orders and empty ones are left out."""
     days = {}
     for o in sales_orders:
-        if (o.get("status") or "").lower() == "deleted" or not o.get("order_date"):
+        if (o.get("status") or "").lower() != "completed" or not o.get("order_date"):
             continue
         day = days.setdefault(o["order_date"], {"date": o["order_date"], "numbers": [], "lines": {}, "names": {}})
         day["numbers"].append(o["number"])
@@ -44,6 +48,14 @@ def store_orders(sales_orders):
                 day["lines"][l["product_code"]] = day["lines"].get(l["product_code"], 0) + l["qty"]
                 day["names"][l["product_code"]] = l.get("description") or l["product_code"]
     return [d for _, d in sorted(days.items()) if d["lines"]]
+
+
+def open_orders(sales_orders):
+    """A store's orders that aren't finished yet (parked, placed, backordered): [{"number",
+    "status", "date"}], oldest first. Shown, not learned from."""
+    return sorted(({"number": o["number"], "status": o.get("status"), "date": o.get("order_date")} for o in sales_orders
+                   if (o.get("status") or "").lower() not in ("completed", "deleted") and o.get("order_date")),
+                  key=lambda o: (o["date"], o["number"]))
 
 
 def _smoothed(values):
@@ -188,7 +200,8 @@ def store_forecast(sales_orders, today):
     "last" (dates), "enough": bool, "usual_days", "day_share", "gap", "next_date", "late",
     "lines": predict() for that day with "weekly" and "trend" added, "not_due": the ones not
     expected on it, "checked": checked(), "accuracy": the average score (None without any),
-    "ordered_today": the order already made today, if one was}."""
+    "ordered_today": the order already completed today, if one was, "open": open_orders() (not
+    learned from until they're completed)}."""
     orders = store_orders(sales_orders)
     start = today - dt.timedelta(weeks=HISTORY_WEEKS)
     orders = [o for o in orders if start <= o["date"] <= today]
@@ -196,7 +209,8 @@ def store_forecast(sales_orders, today):
     found = {"orders": len(orders), "first": orders[0]["date"] if orders else None,
              "last": orders[-1]["date"] if orders else None, "enough": len(orders) >= MIN_ORDERS,
              "usual_days": [], "day_share": [0] * 7, "gap": None, "next_date": None, "late": False,
-             "lines": [], "not_due": [], "checked": [], "accuracy": None, "ordered_today": made_today}
+             "lines": [], "not_due": [], "checked": [], "accuracy": None, "ordered_today": made_today,
+             "open": open_orders(sales_orders)}
     if not found["enough"]:
         return found
     when = cadence(orders)

@@ -23,8 +23,8 @@ What they're given, for a product on an order made on a day:
     ordering more or less of it than a month ago (a season or a promotion shows there first), and
     what size it would be here if this store took it like they do, for its size.
   - The store's sales, when Square is connected (square.py): whether it has sold more or less
-    than usual since its last order and this week, what this product has done after strong sales
-    before, and whether the kind of item it goes into (the Square category its orders have
+    than usual since its last order (through the order's own day: orders are made after the
+    stores close) and this week, what this product has done after strong sales before, and whether the kind of item it goes into (the Square category its orders have
     followed most closely) is selling more than usual. A store orders what it has sold, a few
     days later, so this is the nearest thing to seeing its shelves.
   - How many orders the store has made (a new store's own record counts for less), the day of the
@@ -42,9 +42,12 @@ Two kinds are trained, and scored against the same orders as the rules:
     lines to learn from. The trees are kept as plain numbers and read back with numpy, so only
     training needs scikit-learn: the pages never load it.
 
-They're trained again whenever there are orders they haven't seen: after each sync, in the
-background, and kept in the database between (as JSON, never anything executable). A page opened
-before that's done uses the last ones and says so.
+They learn from **completed** orders only (one still open may yet be changed), and at night:
+after the first sync past FORECAST_TRAIN_HOUR (10 pm, business time), when the stores have closed
+and the day's orders are completed, they're trained again if there's anything they haven't seen,
+in the background, and kept in the database (as JSON, never anything executable). Through the day
+the pages use last night's, and say when there's something they'll learn tonight; an admin can
+have them train now.
 
 **How right they've been** is measured the same way as the rules', on the same orders: each
 store's last orders, each forecast made by models trained only on orders from before it (the
@@ -78,7 +81,7 @@ CHAIN_DAYS = 56         # how far back the other stores are read
 BOOSTING = {"max_iter": 150, "learning_rate": 0.06, "max_leaf_nodes": 12, "min_samples_leaf": 25,
             "l2_regularization": 1.0, "early_stopping": False, "random_state": 0}
 MODEL_NAME = "store-orders"
-VERSION = 4             # a change to what's given or the fitting: models kept from before are trained again
+VERSION = 5             # a change to what's given or the fitting: models kept from before are trained again
 KINDS = ("simple", "boosted")
 KIND_NAMES = {"rules": "the rules", "simple": "the simple model", "boosted": "the boosted model"}
 
@@ -291,9 +294,12 @@ def product_rows(history, on_day, chain=None, store=None, sales=None):
     pace = week = None
     paces, categories = [], []
     if sales is not None and sales.first is not None:
-        pace, categories = sales.pace(last, on_day)
-        week = sales.pace(on_day - dt.timedelta(days=7), on_day)[0]
-        paces = [sales.pace(a["date"], b["date"]) for a, b in zip(run, run[1:])]
+        # An order is made after the store has closed for the day, so the day's own sales are part
+        # of what it answers: from the day after the last order through the order's own day.
+        day = dt.timedelta(days=1)
+        pace, categories = sales.pace(last + day, on_day + day)
+        week = sales.pace(on_day - dt.timedelta(days=6), on_day + day)[0]
+        paces = [sales.pace(a["date"] + day, b["date"] + day) for a, b in zip(run, run[1:])]
     has_sales = 1.0 if pace is not None else 0.0
     # What kind of store it is, for the trees to tell a big daily one from a small twice-a-week one.
     weeks = max((last - run[0]["date"]).days, 7) / 7
@@ -748,12 +754,13 @@ class ForecastModels:
             self.save(train(orders_by_store, sales=sales), mark)
             return self.get()
 
-    def current(self, orders_by_store, wait=False, sales=None):
+    def current(self, orders_by_store, wait=False, sales=None, retrain=False):
         """The models for these orders, with "stale": True when they haven't seen all of them yet.
 
-        Kept ones that have seen every order are given as they are. Otherwise they're trained:
-        now when there are none kept (or `wait`), else in the background while the last ones are
-        given, stale. NotTrained when they can't be."""
+        Kept ones that have seen every order are given as they are. Otherwise: when there are
+        none kept (or `wait`) they're trained now; with `retrain` they're trained in the
+        background while the last ones are given, stale; else the last ones are given, stale,
+        and left for tonight. NotTrained when they can't be."""
         mark = fingerprint(orders_by_store, sales)
         kept = self.get()
         if kept and kept["fingerprint"] == mark:
@@ -770,6 +777,8 @@ class ForecastModels:
                 if kept:
                     return dict(kept, stale=True)
                 raise
+        if not retrain:
+            return dict(kept, stale=True, training=self.worker is not None and self.worker.is_alive())
         if self.worker is None or not self.worker.is_alive():
             def work():
                 try:
@@ -781,7 +790,7 @@ class ForecastModels:
                     self.failed = {mark: "The models couldn't be trained on the newest orders; the last ones are shown."}
             self.worker = threading.Thread(target=work, name="forecast-training", daemon=True)
             self.worker.start()
-        return dict(kept, stale=True)
+        return dict(kept, stale=True, training=True)
 
     def finish(self, timeout=120):
         """Wait for training in the background to end (for tests)."""

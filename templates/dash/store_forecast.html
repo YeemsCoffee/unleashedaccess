@@ -45,8 +45,13 @@
     ({{ '{:,}'.format(model.rows) }} product lines, {{ model.first|d }} to {{ model.last|d }}), last {{ model.trained_at|local if model.trained_at else '' }}.
     {% if model.with_sales %}They're given the sales from Square of {{ model.with_sales|length }} store{{ 's' if model.with_sales|length != 1 }}.
     {% else %}They'd read each store better with its sales: <a href="{{ url_for('dash.square_setup') }}">connect Square →</a>{% endif %}
-    {% if model.stale %}<strong>They're learning the newest orders now</strong>; open the page again in a moment for them.{% endif %}
+    {% if training %}<strong>They're training now</strong>; open the page again in a minute for them.
+    {% elif model.stale %}<strong>There's something they haven't learned yet</strong> (an order completed, or a day of sales, since): they
+    learn at night, after {{ train_hour.strftime('%I:%M %p').lstrip('0').lower() }}, once the stores have closed and the day's orders are completed.{% endif %}
     {% if model.boosted and model.boosted.problem %}The boosted model isn't trained yet: {{ model.boosted.problem }}{% endif %}{% endif %}</p>
+  {% if not model.problem and not training %}<form method="post" action="{{ url_for('dash.store_forecast_train') }}">
+    <input type="hidden" name="store" value="{{ chosen or '' }}"><button class="btn btn-quiet">Train now</button>
+    <span class="muted small">Only completed orders are learned from. Normally there's no need: they train themselves each night.</span></form>{% endif %}
 </section>
 {% if store %}
 {% if not store.enough %}
@@ -83,7 +88,9 @@
   <div class="reorder-head">
     <div><h2>{{ store.name }}: expected {{ when(store.next_date) }}{{ ' (today)' if store.next_date == today }}</h2>
       <p class="muted small">From {{ store.orders }} orders, {{ when(store.first) }} to {{ when(store.last) }}.
-        {% if store.ordered_today %}An order was already made today ({{ store.ordered_today.numbers|join(', ') }}), so this is the one after.{% endif %}
+        {% if store.ordered_today %}An order was already completed today ({{ store.ordered_today.numbers|join(', ') }}), so this is the one after.{% endif %}
+        {% if store.open %}<strong>Open now:</strong> {% for o in store.open %}<a href="{{ url_for('dash.sales_detail', number=o.number) }}">{{ o.number }}</a> ({{ o.status|lower }}){{ ', ' if not loop.last }}{% endfor %};
+        {{ "it's" if store.open|length == 1 else "they're" }} learned from once completed.{% endif %}
         {% if store.late %}<span class="due-late">Its last order was {{ when(store.last) }}: by its usual pattern one is overdue.</span>{% endif %}
         {% if store.sold %}Sales (Square), last 7 days: <strong>{{ store.sold.net|money(false) }}</strong>{% if store.sold.change is not none %}
         ({{ '%+.0f'|format(store.sold.change * 100) }}% on its usual week){% endif %}.{% endif %}

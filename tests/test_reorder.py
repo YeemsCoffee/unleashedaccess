@@ -142,13 +142,22 @@ class ForecastTests(unittest.TestCase):
             rows.append((monday + dt.timedelta(days=3), {"MILK": 6}))
         return self._orders(rows)
 
-    def test_orders_made_the_same_day_are_one_and_deleted_ones_are_left_out(self):
+    def test_only_completed_orders_are_learned_from_and_the_same_days_are_one(self):
         so = lambda n, d, status, lines: {"number": n, "order_date": d, "status": status,  # noqa: E731
                                           "lines": [{"product_code": c, "qty": q, "description": c} for c, q in lines]}
-        found = forecast.store_orders([so("SO-2", day(1), "Completed", [("MILK", 4)]), so("SO-1", day(0), "Parked", [("MILK", 5)]),
-                                       so("SO-3", day(1), "Placed", [("MILK", 1), ("CREAM", 2)]),
-                                       so("SO-4", day(2), "Deleted", [("MILK", 9)]), so("SO-5", day(3), "Completed", [])])
+        sales = [so("SO-2", day(1), "Completed", [("MILK", 4)]), so("SO-1", day(0), "Completed", [("MILK", 5)]),
+                 so("SO-3", day(1), "Completed", [("MILK", 1), ("CREAM", 2)]),
+                 so("SO-4", day(2), "Deleted", [("MILK", 9)]), so("SO-5", day(3), "Completed", []),
+                 # Still being put together: it may yet be changed, so it isn't learned from.
+                 so("SO-6", day(4), "Parked", [("MILK", 7)]), so("SO-7", day(4), "Placed", [("CREAM", 1)])]
+        found = forecast.store_orders(sales)
         self.assertEqual([(o["date"], o["lines"]) for o in found], [(day(0), {"MILK": 5}), (day(1), {"MILK": 5, "CREAM": 2})])
+        self.assertEqual([(o["number"], o["status"]) for o in forecast.open_orders(sales)], [("SO-6", "Parked"), ("SO-7", "Placed")])
+        whole = forecast.store_forecast(sales, day(4))
+        self.assertEqual((whole["orders"], [o["number"] for o in whole["open"]], whole["ordered_today"]), (2, ["SO-6", "SO-7"], None))
+        # Once it's completed, it counts.
+        sales[5]["status"] = "Completed"
+        self.assertEqual(forecast.store_orders(sales)[-1]["lines"], {"MILK": 7})
 
     def test_when_a_store_orders_and_when_the_next_is_expected(self):
         orders = self._weekly()
@@ -315,8 +324,9 @@ class TrainedForecastTests(unittest.TestCase):
         self.assertEqual(forecast_ml.StoreSales({}).pace(MON, MON + dt.timedelta(days=1)), (None, []))
 
     def test_it_learns_what_the_tills_show(self):
-        """Orders that follow what was sold since the last one: milk the store's sales as a whole,
-        matcha the matcha drinks. The gap is always the same, so only the sales can say."""
+        """Orders that follow what was sold since the last one, through the day they're made (after
+        the store has closed): milk the store's sales as a whole, matcha the matcha drinks. The gap
+        is always the same, so only the sales can say."""
         import random
         stores, sales = {}, {}
         for name, seed in (("A", 5), ("B", 9)):
@@ -328,7 +338,7 @@ class TrainedForecastTests(unittest.TestCase):
                 days[start + dt.timedelta(days=n)] = {"net": 1000.0 * busy + matcha * 6, "orders": round(180 * busy),
                                                       "categories": {"Lattes": round(170 * busy), "Matcha": matcha}}
                 if n >= 40 and n % 3 == 0:
-                    since = [days[start + dt.timedelta(days=k)] for k in range(n - 3, n)]
+                    since = [days[start + dt.timedelta(days=k)] for k in range(n - 2, n + 1)]
                     lines = {"MILK": round(sum(d["categories"]["Lattes"] for d in since) / 30), "CUPS": 5,
                              "MATCHA": max(round(sum(d["categories"]["Matcha"] for d in since) / 6), 1)}
                     found.append({"date": start + dt.timedelta(days=n), "numbers": [f"{name}-{n}"], "lines": lines,
@@ -357,7 +367,7 @@ class TrainedForecastTests(unittest.TestCase):
 
         def asked(busy, matcha):
             mine = dict(sales["A"])
-            for k in range(3):
+            for k in range(1, 4):  # the 3 days since the last order, the order's own day the last of them
                 mine[last + dt.timedelta(days=k)] = {"net": 1000.0 * busy + matcha * 6, "orders": 100,
                                                      "categories": {"Lattes": round(170 * busy), "Matcha": matcha}}
             rows = forecast_ml.product_rows(stores["A"], day, forecast_ml.chain_index(stores), "A", forecast_ml.StoreSales(mine))

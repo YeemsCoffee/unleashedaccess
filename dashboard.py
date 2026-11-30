@@ -193,6 +193,7 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.vendor_schedule": "dash.purchases",
             # Admins only (the page checks), under Store orders.
             "dash.store_forecast": "dash.store_orders", "dash.store_forecast_like": "dash.store_orders",
+            "dash.store_forecast_train": "dash.store_orders",
             **{f"dash.{p}": "dash.store_orders" for p in ("store_order_new", "store_order", "store_order_make",
                                                           "store_order_cancel", "store_pars")},
             "dash.credit_notes": "dash.sales", "dash.credit_detail": "dash.sales", "dash.sales_order_credit": "dash.sales",

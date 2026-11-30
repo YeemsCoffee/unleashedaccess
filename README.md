@@ -295,12 +295,17 @@ the product, and the models only say where in that store's own range the next or
 the stores share is *how* ordering behaves (what a long gap does, what a rising trend does), not
 how much. So a store selling three times another's volume is still forecast at its own sizes.
 
-**They learn each new order by themselves**: after every sync the models are trained again in
-the background if there are orders they haven't seen (about 20 seconds for ten stores), and kept
-in the database (`forecast_models`, as JSON) for every instance. A page opened before that's
-done shows the last ones and says they're learning the newest orders. Their scores are honest:
-the orders they're checked on are taken in up to 6 batches, oldest first, each read by models
-trained only on orders from before the batch.
+**They learn clean data, at night.** Only **completed** sales orders are learned from (by the
+rules too): one still parked or placed may yet be changed, so it's shown on the page as *Open now*
+and counts from the moment it's completed. And the trained models train **after
+`FORECAST_TRAIN_HOUR`** (10 pm, business time; set `TIMEZONE`): at the first sync past it, when
+the stores have closed and the day's orders are completed, they're trained again in the
+background if there's anything they haven't seen (about 20 seconds for ten stores), and again at
+any later sync that night that brings more. They're kept in the database (`forecast_models`, as
+JSON) for every instance. Through the day the pages use last night's models (on the store's
+orders as they are now) and say when there's something they'll learn tonight; **Train now** has
+them learn it at once. Their scores are honest: the orders they're checked on are taken in up to
+6 batches, oldest first, each read by models trained only on orders from before the batch.
 
 **A store that has just opened** has no orders to learn from. Under its name on the forecast
 page: *Forecast it like* another store, *at* a percent of its size ("like Torrance at 80%").
@@ -343,15 +348,20 @@ tills took.
   reaches 80 weeks. A busy chain's history takes a day or so of syncs to arrive; the page shows
   how far it's got. **Sync now** does a round straight away.
 - **What the forecast does with it** (`forecast_ml.py`): for each product on each order, whether
-  the store has sold more or less than its usual since its last order, and this week; what *this
+  the store has sold more or less than its usual since its last order, and this week. An order is
+  made after the store has closed, so the sales it answers run from the day after the last order
+  **through the order's own day**; today's count as a whole day 45 minutes after
+  `STORES_CLOSE_HOUR` (5 pm), so a forecast looked at after closing has the day's sales in it.
+  Also: what *this
   product* has done after strong sales before; and whether the kind of item it goes into (the
   Square category its order sizes have followed most closely) is selling more than usual. No
   recipes are needed: which sales move which product is learned from the store's own orders.
   The models train again when there's another day of sales. A store without Square is forecast
   as before.
 
-On the made-up chain (see above), with each store's sales: the boosted model got 55% of an order
-right against 53% without them, and 56% against 53% for the biggest daily store (the rules: 49%).
+On the made-up chain (see above) with the stores ordering after they close: the boosted model
+got 57% of an order right with each store's sales and 56% without (the simple one 54% and 53%;
+the rules 52%).
 
 It reads Square's Orders API (`POST /v2/orders/search`, COMPLETED orders by when they closed),
 `GET /v2/locations` and `GET /v2/catalog/list`, as Square documents them; it has been tried
@@ -1151,6 +1161,8 @@ Calculator for your region.
 | `DAILY_EMAIL_HOUR` | `7` | The morning "needs attention" email goes after this hour, business time |
 | `SQUARE_ACCESS_TOKEN` | *(none)* | A Square access token (orders, items and locations, read only): the stores' sales, for the store forecast |
 | `SQUARE_ENVIRONMENT` | `production` | `production` or `sandbox` |
+| `STORES_CLOSE_HOUR` | `17` | When the stores' tills close (business time): a day's Square sales count as whole 45 minutes after |
+| `FORECAST_TRAIN_HOUR` | `22` | The store forecast's trained models learn the day's completed orders after this hour |
 | `PUBLIC_URL` | — | Core's address, e.g. `https://dashboard.yeemscoffee.com`, for the links in emails |
 | `WEB_CONCURRENCY`, `GUNICORN_THREADS` | `1`, `8` | gunicorn workers and threads (`gunicorn.conf.py`) |
 | `ENV_FILE` | `.env` | Settings file to load instead of `.env` |

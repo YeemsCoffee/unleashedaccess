@@ -4156,27 +4156,47 @@ class TeamAccountTests(unittest.TestCase):
         models.db.execute("UPDATE forecast_models SET trained_at = '2000-01-01 00:00:00'")
         admin.get("/store-orders/forecast")
         self.assertEqual(models.get()["trained_at"], "2000-01-01 00:00:00")  # nothing new: not trained again
-        # A new order: the page shows the last models at once and they learn it in the background.
+        # An order being put together isn't learned from: only once it's completed.
+        import reorder_pages
+        ds._sale(today, "GDN-POS", [("MILK-WHL-GAL", 3, 6.0)], status="Parked")
+        ext["syncer"].sync()
+        open_now = admin.get("/store-orders/forecast").get_data(as_text=True)
+        self.assertIn("Open now:", open_now)
+        self.assertIn("learned from once completed", open_now)
+        self.assertNotIn("haven't learned yet", open_now)
+        self.assertEqual(models.get()["fingerprint"], kept["fingerprint"])
+        # A completed one: through the day the page uses last night's models and says there's
+        # something new; they learn it at night, after the stores have closed (10 pm).
         ds._sale(today, "GDN-POS", [("MILK-WHL-GAL", 3, 6.0)])
         ext["syncer"].sync()
+        self.app.config["NOW"] = dt.datetime.combine(today, dt.time(18, 0))
         meanwhile = admin.get("/store-orders/forecast").get_data(as_text=True)
-        self.assertIn("learning the newest orders now", meanwhile)
+        self.assertIn("haven't learned yet", meanwhile)
+        self.assertIn("after 10:00 pm", meanwhile)
         self.assertIn("Draft from the simple model", meanwhile)
+        reorder_pages.refresh_forecast(self.app)  # the 6 pm sync: too early
         models.finish()
+        self.assertEqual(models.get()["trained_at"], "2000-01-01 00:00:00")
+        self.app.config["NOW"] = dt.datetime.combine(today, dt.time(22, 5))
+        reorder_pages.refresh_forecast(self.app)  # the first sync after 10 pm
         self.assertNotEqual(models.get()["trained_at"], "2000-01-01 00:00:00")
         self.assertNotEqual(models.get()["fingerprint"], kept["fingerprint"])
-        self.assertNotIn("learning the newest orders now", admin.get("/store-orders/forecast").get_data(as_text=True))
+        self.assertNotIn("haven't learned yet", admin.get("/store-orders/forecast").get_data(as_text=True))
         for which, said, line in (("simple", "(the simple model)", "Simple model: "), ("trained", "(the simple model)", "Simple model: ")) + \
                 ((("boosted", "(the boosted model)", "Boosted model: "),) if boosted else ()):
             drafted = admin.get(f"/sales/new?customer=GDN-POS&forecast={which}").get_data(as_text=True)
             self.assertIn(f"Filled in from the store forecast {said}", drafted)
             self.assertIn(line, drafted)
-        # After a sync the models are trained without anyone opening the page.
-        import reorder_pages
+        # "Train now" has them learn at once, whatever the hour.
+        self.app.config["NOW"] = dt.datetime.combine(today, dt.time(9, 0))
         ds._sale(today, "GDN-POS", [("CRM-HVY-HG", 1, 9.0)])
         ext["syncer"].sync()
         mark = models.get()["fingerprint"]
         reorder_pages.refresh_forecast(self.app)
+        self.assertEqual(models.get()["fingerprint"], mark)
+        pressed = admin.post("/store-orders/forecast/train", data={"store": "GDN-POS"}, follow_redirects=True)
+        self.assertIn("training now", pressed.get_data(as_text=True))
+        reorder_pages._forecast_work["thread"].join(120)
         self.assertNotEqual(models.get()["fingerprint"], mark)
         # A store that has just opened has no orders to learn from: it's forecast like another, at a size.
         ext["store"].set_state("cogs_stores", '["GDN-POS", "COM"]')
@@ -4215,6 +4235,7 @@ class TeamAccountTests(unittest.TestCase):
             self.assertNotIn("model: ", plain)
             self.assertNotIn("Like Gardena POS", plain)
         self.assertEqual(wes.post("/store-orders/forecast/like", data={"store": "COM", "like": ""}).status_code, 403)
+        self.assertEqual(wes.post("/store-orders/forecast/train").status_code, 403)
         self.assertEqual(wes.get("/settings/square").status_code, 403)  # Square is for admins, like the rest of Settings
         self.assertEqual(wes.post("/settings/square", data={"action": "sync"}).status_code, 403)
         self.assertEqual(admin.get("/settings/square").status_code, 200)

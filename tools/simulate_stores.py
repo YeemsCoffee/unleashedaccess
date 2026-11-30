@@ -53,11 +53,13 @@ def _poisson(rng, mean):
         k += 1
 
 
-def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04, sales=None):
+def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04, sales=None, evening=False):
     """{store: [{"date", "numbers", "lines": {code: qty}, "names"}]} up to `end`, as
     forecast.store_orders() gives them. `sales`: a dict to fill with what each store's tills took
     each day, as SquareSales.by_store() gives it ({store: {day: {"orders", "net", "categories":
-    {category: quantity}}}}): what was sold is what was used, give or take."""
+    {category: quantity}}}}): what was sold is what was used, give or take. `evening`: the orders
+    are made after the store has closed for the day (the day's trade is behind them), not before
+    it opens."""
     rng = random.Random(seed)
     till = random.Random(seed + 1000)  # its own chance, so the orders are the same with or without
     found = {}
@@ -75,26 +77,8 @@ def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04, sales=None):
             grown = 1 + growth * (day - opened).days / 365
             return max(daily * size * taste[code] * season * week * grown, 0.0)
 
-        for n in range(age + 1):
-            day = opened + dt.timedelta(days=n)
-            if day.weekday() in days and not (n and rng.random() < miss):
-                # How long until the order after this one arrives: what this one has to cover.
-                ahead = next(k for k in range(1, 8) if (day + dt.timedelta(days=k)).weekday() in days)
-                lines = {}
-                for code, daily, pack, kept, summer in carried:
-                    need = sum(use(code, daily, summer, day + dt.timedelta(days=k)) for k in range(ahead + 1))
-                    if kept <= 10:  # perishable: topped up to what's needed, every order
-                        want = need * 1.15 - stock[code]
-                    else:  # the rest: when it's run low, a few weeks' worth
-                        low = need * 1.5 + use(code, daily, summer, day) * 2
-                        want = use(code, daily, summer, day) * min(kept, 18) - stock[code] if stock[code] < low else 0
-                    packs = math.ceil(want / pack - 0.2) if want > 0 else 0
-                    if packs > 0:
-                        lines[code] = packs * pack
-                        stock[code] += packs * pack
-                if lines:
-                    orders.append({"date": day, "numbers": [f"{name}-{len(orders) + 1}"], "lines": lines,
-                                   "names": {c: c.replace("-", " ").title() for c in lines}})
+        def trade(day):
+            """The day's trade: what's used comes off the shelf, and is what the tills take."""
             sold, net = {}, 0.0
             for code, daily, pack, kept, summer in carried:
                 used = _poisson(rng, use(code, daily, summer, day))
@@ -108,6 +92,32 @@ def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04, sales=None):
                     net += count * price
             if sales is not None:
                 sales.setdefault(name, {})[day] = {"orders": round(sum(sold.values()) / 1.6), "net": round(net, 2), "categories": sold}
+
+        for n in range(age + 1):
+            day = opened + dt.timedelta(days=n)
+            if evening:
+                trade(day)
+            if day.weekday() in days and not (n and rng.random() < miss):
+                # How long until the order after this one arrives: what this one has to cover.
+                ahead = next(k for k in range(1, 8) if (day + dt.timedelta(days=k)).weekday() in days)
+                lines = {}
+                for code, daily, pack, kept, summer in carried:
+                    need = sum(use(code, daily, summer, day + dt.timedelta(days=k))
+                               for k in (range(1, ahead + 2) if evening else range(ahead + 1)))
+                    if kept <= 10:  # perishable: topped up to what's needed, every order
+                        want = need * 1.15 - stock[code]
+                    else:  # the rest: when it's run low, a few weeks' worth
+                        low = need * 1.5 + use(code, daily, summer, day) * 2
+                        want = use(code, daily, summer, day) * min(kept, 18) - stock[code] if stock[code] < low else 0
+                    packs = math.ceil(want / pack - 0.2) if want > 0 else 0
+                    if packs > 0:
+                        lines[code] = packs * pack
+                        stock[code] += packs * pack
+                if lines:
+                    orders.append({"date": day, "numbers": [f"{name}-{len(orders) + 1}"], "lines": lines,
+                                   "names": {c: c.replace("-", " ").title() for c in lines}})
+            if not evening:
+                trade(day)
         found[name] = orders
     return found
 

@@ -182,7 +182,9 @@ class SquareSyncTests(unittest.TestCase):
 class SquareInTheForecastTests(unittest.TestCase):
     def test_a_stores_sales_reach_the_forecast(self):
         import reorder_pages
-        mock = square.MockSquare(catalog=CATALOG)
+        # (Square's days are the location's own; UTC here, as the made-up Unleashed's are.)
+        mock = square.MockSquare(locations=[{"id": "L-GARDENA", "name": "Gardena", "timezone": "UTC"},
+                                            {"id": "L-KTOWN", "name": "Koreatown", "timezone": "UTC"}], catalog=CATALOG)
         app = make_app(self, UNLEASHED_MODE="mock", SQUARE_MOCK=mock)
         ext = app.extensions["unleashed"]
         today = ext["today_fn"]()
@@ -198,10 +200,15 @@ class SquareInTheForecastTests(unittest.TestCase):
         c.post("/settings/square", data={"action": "locations"})
         c.post("/settings/square", data={"action": "stores", "store-L-GARDENA": "GDN-POS", "store-L-KTOWN": ""})
         self.assertEqual(reorder_pages.sync_square(app, force=True)["locations"], 1)
-        sold = reorder_pages.stores_sales(app, today)["GDN-POS"]
-        self.assertNotIn(today, sold)  # today's are still coming in
-        self.assertEqual(sold[today - dt.timedelta(days=1)]["categories"], {"Hot drinks": 27.0})
-        # The models are trained again with them (in the background, as after a sync), and the page says so.
+        # Through the day today's sales are still coming in; once the stores have closed (5 pm,
+        # and 45 minutes for the last of them to be read) the day is whole.
+        with app.app_context():
+            sold = reorder_pages.stores_sales(app, today, dt.datetime.combine(today, dt.time(17, 30)))["GDN-POS"]
+            self.assertNotIn(today, sold)
+            self.assertEqual(sold[today - dt.timedelta(days=1)]["categories"], {"Hot drinks": 27.0})
+            self.assertIn(today, reorder_pages.stores_sales(app, today, dt.datetime.combine(today, dt.time(17, 45)))["GDN-POS"])
+        # The models are trained again with them at night, and the page says so.
+        app.config["NOW"] = dt.datetime.combine(today, dt.time(22, 10))
         reorder_pages.refresh_forecast(app)
         self.assertEqual(app.extensions["forecast_models"].get()["with_sales"], ["GDN-POS"])
         page = c.get("/store-orders/forecast").get_data(as_text=True)

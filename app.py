@@ -66,6 +66,11 @@ def create_app(test_config=None):
         # and locations. SQUARE_ENVIRONMENT: production (the default) or sandbox.
         SQUARE_ACCESS_TOKEN=env("SQUARE_ACCESS_TOKEN", "").strip(),
         SQUARE_ENVIRONMENT=env("SQUARE_ENVIRONMENT", "production").strip().lower(),
+        # The store forecast (business time zone). STORES_CLOSE_HOUR: when the stores' tills close;
+        # a day's sales count as whole 45 minutes after. FORECAST_TRAIN_HOUR: the trained models
+        # learn the day's completed orders after this hour (the first sync past it, and any after).
+        STORES_CLOSE_HOUR=int(env("STORES_CLOSE_HOUR", "17") or 17),
+        FORECAST_TRAIN_HOUR=int(env("FORECAST_TRAIN_HOUR", "22") or 22),
         # The business's name on emails to vendors.
         COMPANY_NAME=env("COMPANY_NAME", "Yeems Coffee").strip(),
         # The morning "needs attention" email goes after this hour (business time zone), and its
