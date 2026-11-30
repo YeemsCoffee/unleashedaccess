@@ -661,7 +661,7 @@ fieldset.simptww-part h3 { font-size: 13px; margin: 4px 0 2px; color: var(--text
 .reorder-head h2 { margin-bottom: 4px; }
 .reorder-head p { margin: 2px 0; }
 .reorder-vendor + .reorder-vendor { margin-top: 16px; }
-.schedule-rules select, .schedule-rules input[type=time] { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 8px;
+.square-stores select, .schedule-rules select, .schedule-rules input[type=time] { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--surface-1, #fff); color: inherit; min-width: 7.5rem; width: 100%; }
 .schedule-rules td { padding: 6px 6px 6px 0; }
 .row-chosen td { background: var(--warn-bg); }

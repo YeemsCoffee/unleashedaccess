@@ -32,6 +32,7 @@ APP_TABLES = ("unleashed_api_log", "ul_records", "ul_documents", "ul_stock_snaps
               "vendor_email_settings", "po_emails", "sign_in_attempts",
               "store_pars", "store_requests", "store_request_lines", "user_prefs",
               "vendor_delivery_rules", "vendor_reorder", "forecast_models",
+              "square_locations", "square_days", "square_sales",
               "waste_entries")
 
 
@@ -391,7 +392,7 @@ class DashboardPageTests(unittest.TestCase):
         sub = self.client.get("/stock-movement").get_data(as_text=True)
         self.assertIn('class="active" aria-current=page>Stock movement</a>', sub)
         for path in ("/connection", "/api-log"):
-            self.assertEqual(links(path)[-3:], ["Connection", "COGS", "API log"], path)  # no Team without accounts
+            self.assertEqual(links(path)[-4:], ["Connection", "COGS", "Square", "API log"], path)  # no Team without accounts
         self.assertEqual(links("/api-log", active=True), ["Settings", "API log"])
         self.assertEqual(links("/purchases/PO-00000001", active=True), ["Warehouse", "Purchases"])
         self.assertEqual(links("/maintenance/", active=True), ["Maintenance", "Overview"])
@@ -4009,14 +4010,19 @@ class TeamAccountTests(unittest.TestCase):
         self.app.config.update(MAIL_OUTBOX=outbox, MAIL_FROM="Yeems Core <core@yeems.test>", PUBLIC_URL="https://core.example.test")
         admin = self._admin_client()
         ds = self.app.extensions["unleashed"]["client"].transport.app.config["DATASET"]
-        ds.count_stock(ds.today, {"MILK-WHL-GAL": 2})
+        # Something from each vendor is counted nearly out; whichever has nothing already on its
+        # way today (that depends on the day of the week) is what needs ordering.
+        counted = {"MILK-WHL-GAL": 2, "SYR-CAR-750": 2, "CUP-16-COLD": 2, "COF-DEC-5LB": 2}
+        ds.count_stock(ds.today, counted)
         self.app.extensions["unleashed"]["syncer"].sync()
+        low = next(r["description"] for r in self.app.extensions["unleashed"]["reports"].stock_on_hand()["rows"]
+                   if r["product_code"] in counted and r.get("recommended"))
         maint = self.app.extensions["maintenance"]
         kitchen = maint.save_location(None, {"name": "Kitchen", "code": "", "parent_id": ""})
         maint.save_task(None, {"name": "Descale", "frequency_days": "30", "next_due": (ds.today - dt.timedelta(days=3)).isoformat(),
                                "location_id": str(kitchen)}, set(), "x", ds.today)
         page = admin.get("/attention").get_data(as_text=True)
-        for text in ("At or below their minimum", "Whole Milk 1 gal: 2 on hand", "Maintenance tasks overdue", "Descale"):
+        for text in ("At or below their minimum", f"{low}: 2 on hand", "Maintenance tasks overdue", "Descale"):
             self.assertIn(text, page)
         self.assertIn('href="/attention"', admin.get("/team").get_data(as_text=True))  # in the header
         # Someone in Maintenance only sees maintenance.
@@ -4063,7 +4069,7 @@ class TeamAccountTests(unittest.TestCase):
         self.assertIn("Descale", text)
         self.assertIn("Replace water filter (Kitchen): due in 3 days, assigned to you", text)
         self.assertIn("Group gasket for Gasket swap", text)
-        self.assertNotIn("Whole Milk", text)
+        self.assertNotIn(low, text)
         self.assertIn("https://core.example.test/maintenance/tasks/", text)
         # Not before the hour.
         self.app.extensions["db"].execute("DELETE FROM app_settings WHERE key LIKE 'attention_sent:%'")
@@ -4073,7 +4079,7 @@ class TeamAccountTests(unittest.TestCase):
         sent = admin.post("/attention/email", follow_redirects=True).get_data(as_text=True)
         self.assertIn("Sent it to owner@yeems.test", sent)
         self.assertEqual(outbox[-1]["To"], "owner@yeems.test")
-        self.assertIn("Whole Milk", outbox[-1].get_body(preferencelist=("plain",)).get_content())
+        self.assertIn(low, outbox[-1].get_body(preferencelist=("plain",)).get_content())
         tia.post("/account/prefs", data={})
         self.assertFalse(attention.wants_email(self.app.extensions["db"], self.app.extensions["users"].by_email("tia@yeems.test")["id"]))
 
@@ -4209,6 +4215,9 @@ class TeamAccountTests(unittest.TestCase):
             self.assertNotIn("model: ", plain)
             self.assertNotIn("Like Gardena POS", plain)
         self.assertEqual(wes.post("/store-orders/forecast/like", data={"store": "COM", "like": ""}).status_code, 403)
+        self.assertEqual(wes.get("/settings/square").status_code, 403)  # Square is for admins, like the rest of Settings
+        self.assertEqual(wes.post("/settings/square", data={"action": "sync"}).status_code, 403)
+        self.assertEqual(admin.get("/settings/square").status_code, 200)
         self.assertIn("Like Gardena POS", admin.get("/store-orders/forecast?store=COM").get_data(as_text=True))
 
     def test_waste_log_only_staff_record_waste_and_nothing_else(self):
@@ -4428,7 +4437,8 @@ class TeamAccountTests(unittest.TestCase):
     def test_every_page_belongs_to_a_tab_or_is_general(self):
         import dashboard
         settings = {"dash.connection", "dash.api_log", "dash.team", "dash.team_add", "dash.team_update",
-                    "dash.profiles", "dash.profiles_save", "dash.profiles_delete", "dash.cogs_setup"}
+                    "dash.profiles", "dash.profiles_save", "dash.profiles_delete", "dash.cogs_setup",
+                    "dash.square_setup"}
         for rule in self.app.url_map.iter_rules():
             if rule.endpoint.split(".")[0] not in ("dash", "maint"):
                 continue

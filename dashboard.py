@@ -163,6 +163,7 @@ _TABS = [
 _AREA_LABELS = dict(AREAS)
 _SETTINGS_TAB = ("Settings", [("dash.connection", "Connection"), ("dash.team", "Team"),
                               ("dash.profiles", "Access profiles"), ("dash.cogs_setup", "COGS"),
+                              ("dash.square_setup", "Square"),
                               ("dash.api_log", "API log")])
 # Pages (and form posts) that belong to another page's tab.
 _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
@@ -1670,6 +1671,7 @@ def init_app(app):
         def after_sync():
             morning_email()
             import reorder_pages
+            reorder_pages.sync_square(app)       # the stores' sales, for the forecast
             reorder_pages.refresh_forecast(app)  # the store forecast learns the orders just synced
         scheduler = SyncScheduler(syncer, cfg["SYNC_INTERVAL_MINUTES"], after=after_sync)
         store.mark_interrupted()
@@ -1696,6 +1698,8 @@ def init_app(app):
     import store_order_pages  # noqa: F401 (adds store ordering)
     from reorder import VendorSchedules
     app.extensions["vendor_schedules"] = VendorSchedules(db)
+    from square import SquareSales
+    app.extensions["square"] = SquareSales(db)
     from forecast_ml import ForecastModels
     app.extensions["forecast_models"] = ForecastModels(db)
     import reorder_pages  # noqa: F401 (adds the reorder plan, delivery schedules and the store forecast)

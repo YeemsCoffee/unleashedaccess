@@ -22,6 +22,11 @@ What they're given, for a product on an order made on a day:
   - The chain: how often the *other* stores have had it on their orders lately, whether they're
     ordering more or less of it than a month ago (a season or a promotion shows there first), and
     what size it would be here if this store took it like they do, for its size.
+  - The store's sales, when Square is connected (square.py): whether it has sold more or less
+    than usual since its last order and this week, what this product has done after strong sales
+    before, and whether the kind of item it goes into (the Square category its orders have
+    followed most closely) is selling more than usual. A store orders what it has sold, a few
+    days later, so this is the nearest thing to seeing its shelves.
   - How many orders the store has made (a new store's own record counts for less), the day of the
     week and the time of year.
 
@@ -73,16 +78,17 @@ CHAIN_DAYS = 56         # how far back the other stores are read
 BOOSTING = {"max_iter": 150, "learning_rate": 0.06, "max_leaf_nodes": 12, "min_samples_leaf": 25,
             "l2_regularization": 1.0, "early_stopping": False, "random_state": 0}
 MODEL_NAME = "store-orders"
-VERSION = 3             # a change to what's given or the fitting: models kept from before are trained again
+VERSION = 4             # a change to what's given or the fitting: models kept from before are trained again
 KINDS = ("simple", "boosted")
 KIND_NAMES = {"rules": "the rules", "simple": "the simple model", "boosted": "the boosted model"}
 
 WEEKDAYS = [f"weekday_{d}" for d in forecast.DAY_NAMES]
 ON_ORDER = ["on_last_5", "on_last_10", "on_last_20", "on_that_weekday", "rules_due", "orders_since",
             "usual_interval", "overdue_by", "gap", "gap_lift", "days_since", "cover_left", "trend", "chain_on", "chain_trend",
-            "store_orders", "season_sin", "season_cos"] + WEEKDAYS
+            "store_orders", "has_sales", "sales_pace", "sales_week", "sales_lift", "season_sin", "season_cos"] + WEEKDAYS
 SIZE = ["last_size", "last_3_sizes", "weekday_size", "gap", "gap_pull", "days_since", "cover_left", "trend", "chain_size",
-        "chain_trend", "season_sin", "season_cos"] + WEEKDAYS
+        "chain_trend", "has_sales", "sales_pace", "sales_week", "sales_pull", "category_pull", "season_sin",
+        "season_cos"] + WEEKDAYS
 LABELS = {"on_last_5": "on most of the last 5 orders", "on_last_10": "on most of the last 10 orders",
           "on_last_20": "on most of the last 20 orders", "on_that_weekday": "usually on orders made that day of the week",
           "rules_due": "the rules call it due", "orders_since": "many orders since it was last on one",
@@ -96,6 +102,12 @@ LABELS = {"on_last_5": "on most of the last 5 orders", "on_last_10": "on most of
           "chain_trend": "the other stores are ordering more of it than a month ago",
           "chain_size": "the other stores order it in bigger sizes, for their size",
           "store_orders": "the store has a long record of orders",
+          "has_sales": "the store's sales are known (from Square)",
+          "sales_pace": "the store has sold more than usual since its last order",
+          "sales_week": "the store's sales this week are above its usual",
+          "sales_lift": "sales have been strong, for a product that's been ordered after strong sales before",
+          "sales_pull": "sales have been strong, for a product ordered in bigger sizes after strong sales",
+          "category_pull": "the kind of item it goes into has been selling more than usual",
           "season_sin": "the time of year", "season_cos": "the time of year",
           "last_size": "its last order was a big one", "last_3_sizes": "its last 3 orders were big ones",
           "weekday_size": "it's ordered in bigger sizes that day of the week",
@@ -183,13 +195,79 @@ def chain_view(index, store, code, on_day):
             "basket": units / orders}
 
 
-def product_rows(history, on_day, chain=None, store=None):
+SALES_BASE_DAYS = 28    # a store's usual sales: its average day over this long before
+SALES_CATEGORIES = 8    # the categories followed for each store (its biggest)
+
+
+class StoreSales:
+    """One store's daily sales (from Square), laid out to be read quickly between any two days.
+    `days`: {date: {"net": net sales, "orders", "categories": {category: quantity sold}}}."""
+
+    def __init__(self, days):
+        self.first = min(days) if days else None
+        span = (max(days) - self.first).days + 1 if days else 0
+        totals = {}
+        for found in days.values():
+            for category, qty in (found.get("categories") or {}).items():
+                totals[category] = totals.get(category, 0) + qty
+        self.categories = sorted(totals, key=lambda c: -totals[c])[:SALES_CATEGORIES]
+        self.have, self.net = [0] * (span + 1), [0.0] * (span + 1)
+        self.sold = {c: [0.0] * (span + 1) for c in self.categories}
+        for n in range(span):
+            found = days.get(self.first + dt.timedelta(days=n))
+            self.have[n + 1] = self.have[n] + (1 if found else 0)
+            self.net[n + 1] = self.net[n] + ((found or {}).get("net") or 0)
+            for c in self.categories:
+                self.sold[c][n + 1] = self.sold[c][n] + (((found or {}).get("categories") or {}).get(c) or 0)
+        self._paces = {}
+
+    def _rate(self, running, start, end):
+        """The average a day from `start` up to, not on, `end`, over the days there are sales for;
+        None when there are none."""
+        if self.first is None:
+            return None
+        a = min(max((start - self.first).days, 0), len(self.have) - 1)
+        b = min(max((end - self.first).days, 0), len(self.have) - 1)
+        days = self.have[b] - self.have[a]
+        return (running[b] - running[a]) / days if days > 0 else None
+
+    def pace(self, start, end):
+        """How the store sold from `start` up to `end` against its usual (its average day over the
+        SALES_BASE_DAYS before `start`), as a log: (net sales, [each followed category]); None
+        for one there aren't the sales to say."""
+        key = (start, end)
+        if key not in self._paces:
+            before = start - dt.timedelta(days=SALES_BASE_DAYS)
+
+            def against(running):
+                now, usual = self._rate(running, start, end), self._rate(running, before, start)
+                return _ratio(now, usual, -2.0, 2.0) if now and usual else None
+
+            self._paces[key] = (against(self.net), [against(self.sold[c]) for c in self.categories])
+        return self._paces[key]
+
+
+def _slope(pairs, least=6, spread=0.02):
+    """(how much y moves for each 1 of x, the middle x) over `pairs` [(x, y)]; (0, 0) with too few
+    or too little spread in x to say."""
+    if len(pairs) < least:
+        return 0.0, 0.0
+    middle = sum(x for x, _ in pairs) / len(pairs)
+    level = sum(y for _, y in pairs) / len(pairs)
+    wide = sum((x - middle) ** 2 for x, _ in pairs)
+    if wide <= spread:
+        return 0.0, middle
+    return max(-2.0, min(2.0, sum((x - middle) * (y - level) for x, y in pairs) / wide)), middle
+
+
+def product_rows(history, on_day, chain=None, store=None, sales=None):
     """One row for each product the store has ordered lately, as the models see it for an order
     made on `on_day` after `history` (its orders before, oldest first): [{"product_code",
     "description", "on_order": [..ON_ORDER], "size": [..SIZE], "base": its usual size, "spread":
     how much its size varies (the size model answers in these), "whole", "rules": the rules'
     quantity}]. `chain`, `store`: chain_index() and which store this is, for what the other
-    stores show (nothing when left out). [] with too little history."""
+    stores show (nothing when left out). `sales`: the store's StoreSales, for what its tills
+    show (nothing when left out). [] with too little history."""
     rules = forecast.predict(history, on_day)
     if not rules:
         return []
@@ -208,6 +286,15 @@ def product_rows(history, on_day, chain=None, store=None):
     usual = sum(gaps) / len(gaps) if gaps else 0.0
     basket = sum(sum(o["lines"].values()) for o in run[-20:]) / len(run[-20:])
     seen = math.log1p(min(len(history), 200))
+    # The store's sales: its pace since its last order and this week, and before each of its last
+    # orders (what each product did after strong sales).
+    pace = week = None
+    paces, categories = [], []
+    if sales is not None and sales.first is not None:
+        pace, categories = sales.pace(last, on_day)
+        week = sales.pace(on_day - dt.timedelta(days=7), on_day)[0]
+        paces = [sales.pace(a["date"], b["date"]) for a, b in zip(run, run[1:])]
+    has_sales = 1.0 if pace is not None else 0.0
     # What kind of store it is, for the trees to tell a big daily one from a small twice-a-week one.
     weeks = max((last - run[0]["date"]).days, 7) / 7
     shape = [len(run) / weeks, math.log(max(basket, 0.5))]
@@ -253,6 +340,26 @@ def product_rows(history, on_day, chain=None, store=None):
             """A size against its usual, in the product's own spreads."""
             return max(-3.0, min(3.0, value / spread))
 
+        # After strong sales: is it on the order (lift), is it bigger (pull), and does it follow one
+        # kind of item's sales more closely than the store's sales as a whole?
+        sales_lift = sales_pull = category_pull = 0.0
+        if has_sales:
+            after = [(p[0], o) for p, o in zip(paces, run[1:]) if p[0] is not None]
+            on = [x for x, o in after if code in o["lines"]]
+            off = [x for x, o in after if code not in o["lines"]]
+            if len(on) >= 3 and len(off) >= 3:
+                sales_lift = (sum(on) / len(on) - sum(off) / len(off)) * (pace - sum(x for x, _ in after) / len(after))
+            slope, middle_pace = _slope([(x, math.log(o["lines"][code])) for x, o in after if code in o["lines"]])
+            sales_pull = within(slope * (pace - middle_pace))
+            best = 0.0
+            for n, now in enumerate(categories):
+                if now is None:
+                    continue
+                pairs = [(p[1][n], math.log(o["lines"][code])) for p, o in zip(paces, run[1:])
+                         if code in o["lines"] and len(p[1]) > n and p[1][n] is not None]
+                slope, middle_pace = _slope(pairs, least=8)
+                if abs(slope) > abs(best):
+                    best, category_pull = slope, within(slope * (now - middle_pace))
         # The other stores: how often they have it, whether that's moving, and its size there
         # brought to this store's scale (its orders against theirs, in units).
         others = chain_view(chain, store, code, on_day) if chain is not None else None
@@ -267,24 +374,31 @@ def product_rows(history, on_day, chain=None, store=None):
             "on_order": [share(run[-5:]), share(run[-10:]), share(run[-20:]), that_day, 1.0 if r["qty"] else 0.0,
                          math.log1p(min(r["since"], 30)), math.log1p(min(every, 30)),
                          _ratio(r["since"] + 1, every, -2.0, 2.0), gap, lift * (gap - usual), days_since, cover_left, trend,
-                         chain_on, chain_trend, seen] + season + weekday,
+                         chain_on, chain_trend, seen, has_sales, pace or 0.0, week or 0.0, sales_lift] + season + weekday,
             "size": [within(_ratio(sizes[-1], base)), within(_ratio(sum(sizes[-3:]) / len(sizes[-3:]), base)),
                      within(_ratio(sum(day_sizes) / len(day_sizes), base)) if day_sizes else 0.0, gap,
-                     within(pull * (gap - middle)), days_since, cover_left, trend, chain_size, chain_trend]
+                     within(pull * (gap - middle)), days_since, cover_left, trend, chain_size, chain_trend,
+                     has_sales, pace or 0.0, week or 0.0, sales_pull, category_pull]
                     + season + weekday})
     return rows
 
 
-def training_rows(orders_by_store, chain=None):
+def sales_views(sales):
+    """{store: StoreSales} from {store: {day: ...}} (SquareSales.by_store()); {} without any."""
+    return {store: StoreSales(days) for store, days in (sales or {}).items() if days}
+
+
+def training_rows(orders_by_store, chain=None, sales=None):
     """Every past order of every store as the models would have seen it the day it was made, with
     what was ordered: [{**product_rows() row, "store", "date", "numbers", "ordered": qty or 0}],
-    oldest first. An order with too few before it isn't one."""
+    oldest first. An order with too few before it isn't one. `sales`: sales_views()."""
     chain = chain_index(orders_by_store) if chain is None else chain
+    sales = sales or {}
     rows = []
     for store, orders in orders_by_store.items():
         for i in range(forecast.MIN_ORDERS, len(orders)):
             order = orders[i]
-            for row in product_rows(orders[:i], order["date"], chain, store):
+            for row in product_rows(orders[:i], order["date"], chain, store, sales.get(store)):
                 rows.append(dict(row, store=store, date=order["date"], numbers=order["numbers"],
                                  ordered=float(order["lines"].get(row["product_code"], 0))))
     rows.sort(key=lambda r: r["date"])
@@ -552,16 +666,19 @@ def checked(rows, orders_by_store, count=forecast.CHECKED_ORDERS, fitter=fit, re
     return found
 
 
-def train(orders_by_store, count=forecast.CHECKED_ORDERS):
+def train(orders_by_store, count=forecast.CHECKED_ORDERS, sales=None):
     """Train both kinds on every store's orders and check each against every store's last ones:
     {"rows", "ordered", "orders", "stores", "first", "last" (ISO dates), "simple": {"model",
     "checked": {store: [...]}, "accuracy": {store: average score or None}, "learned", "problem":
     None}, "boosted": {"model" or None, "checked", "accuracy", "problem": why there isn't one}}.
+    `sales`: {store: {day: ...}} (the stores' sales from Square), when there are any.
     NotTrained when there's too little for even the simple kind."""
-    rows = training_rows(orders_by_store)
+    views = sales_views(sales)
+    rows = training_rows(orders_by_store, sales=views)
     dates = [o["date"] for orders in orders_by_store.values() for o in orders]
     found = {"rows": len(rows), "ordered": sum(1 for r in rows if r["ordered"] > 0), "orders": len(dates),
              "stores": sum(1 for orders in orders_by_store.values() if orders),
+             "with_sales": sorted(store for store in views if orders_by_store.get(store)),
              "first": min(dates).isoformat() if dates else None, "last": max(dates).isoformat() if dates else None}
     for kind in KINDS:
         try:
@@ -582,11 +699,17 @@ def train(orders_by_store, count=forecast.CHECKED_ORDERS):
 
 # ---------------------------------------------------------------- kept between looks
 
-def fingerprint(orders_by_store):
-    """What the models were trained on, in a word: it changes when any store has an order they didn't."""
+def fingerprint(orders_by_store, sales=None):
+    """What the models were trained on, in a word: it changes when any store has an order they
+    didn't, or another day of sales (the newest day, still being added to, doesn't count)."""
     seen = [(store, [(o["date"].isoformat(), sorted(o["numbers"]), sorted(o["lines"].items())) for o in orders])
             for store, orders in sorted(orders_by_store.items())]
-    return hashlib.sha256(json.dumps([VERSION, seen], default=str).encode()).hexdigest()[:32]
+    sold = []
+    for store, days in sorted((sales or {}).items()):
+        settled = sorted(days)[:-1]
+        if settled:
+            sold.append((store, settled[0].isoformat(), settled[-1].isoformat(), round(sum(days[d]["net"] for d in settled))))
+    return hashlib.sha256(json.dumps([VERSION, seen, sold], default=str).encode()).hexdigest()[:32]
 
 
 class ForecastModels:
@@ -617,21 +740,21 @@ class ForecastModels:
             conn.execute("INSERT INTO forecast_models (name, fingerprint, trained_at, payload) VALUES (?, ?, ?, ?)",
                          (name, mark, utc_now(), json.dumps(dict(found, version=VERSION), default=str)))
 
-    def _train(self, orders_by_store, mark):
+    def _train(self, orders_by_store, mark, sales=None):
         with self.training:
             kept = self.get()  # another request, or another instance, may have trained them meanwhile
             if kept and kept["fingerprint"] == mark:
                 return kept
-            self.save(train(orders_by_store), mark)
+            self.save(train(orders_by_store, sales=sales), mark)
             return self.get()
 
-    def current(self, orders_by_store, wait=False):
+    def current(self, orders_by_store, wait=False, sales=None):
         """The models for these orders, with "stale": True when they haven't seen all of them yet.
 
         Kept ones that have seen every order are given as they are. Otherwise they're trained:
         now when there are none kept (or `wait`), else in the background while the last ones are
         given, stale. NotTrained when they can't be."""
-        mark = fingerprint(orders_by_store)
+        mark = fingerprint(orders_by_store, sales)
         kept = self.get()
         if kept and kept["fingerprint"] == mark:
             return dict(kept, stale=False)
@@ -641,7 +764,7 @@ class ForecastModels:
             raise NotTrained(self.failed[mark])
         if kept is None or wait:
             try:
-                return dict(self._train(orders_by_store, mark), stale=False)
+                return dict(self._train(orders_by_store, mark, sales), stale=False)
             except NotTrained as e:
                 self.failed = {mark: str(e)}
                 if kept:
@@ -650,7 +773,7 @@ class ForecastModels:
         if self.worker is None or not self.worker.is_alive():
             def work():
                 try:
-                    self._train(orders_by_store, mark)
+                    self._train(orders_by_store, mark, sales)
                 except NotTrained as e:
                     self.failed = {mark: str(e)}
                 except Exception as e:  # noqa: BLE001 (the last models, and the rules, carry on)

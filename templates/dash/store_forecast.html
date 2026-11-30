@@ -43,6 +43,8 @@
     {% if model.problem %}<span class="due-late">{{ model.problem }}</span>
     {% else %}trained on {{ model.orders }} order{{ 's' if model.orders != 1 }} to {{ model.stores }} store{{ 's' if model.stores != 1 }}
     ({{ '{:,}'.format(model.rows) }} product lines, {{ model.first|d }} to {{ model.last|d }}), last {{ model.trained_at|local if model.trained_at else '' }}.
+    {% if model.with_sales %}They're given the sales from Square of {{ model.with_sales|length }} store{{ 's' if model.with_sales|length != 1 }}.
+    {% else %}They'd read each store better with its sales: <a href="{{ url_for('dash.square_setup') }}">connect Square →</a>{% endif %}
     {% if model.stale %}<strong>They're learning the newest orders now</strong>; open the page again in a moment for them.{% endif %}
     {% if model.boosted and model.boosted.problem %}The boosted model isn't trained yet: {{ model.boosted.problem }}{% endif %}{% endif %}</p>
 </section>
@@ -83,6 +85,8 @@
       <p class="muted small">From {{ store.orders }} orders, {{ when(store.first) }} to {{ when(store.last) }}.
         {% if store.ordered_today %}An order was already made today ({{ store.ordered_today.numbers|join(', ') }}), so this is the one after.{% endif %}
         {% if store.late %}<span class="due-late">Its last order was {{ when(store.last) }}: by its usual pattern one is overdue.</span>{% endif %}
+        {% if store.sold %}Sales (Square), last 7 days: <strong>{{ store.sold.net|money(false) }}</strong>{% if store.sold.change is not none %}
+        ({{ '%+.0f'|format(store.sold.change * 100) }}% on its usual week){% endif %}.{% endif %}
         {% if store.better %}<strong>{{ kind_names[store.better]|capitalize }}</strong> {{ 'have' if store.better == 'rules' else 'has' }} been most right for this store so far.{% endif %}</p></div>
     <div class="run-actions">
       {% if store.lines %}<a class="btn {{ 'btn-primary' if store.better in (none, 'rules') }}" href="{{ url_for('dash.sales_order_new', customer=store.code, forecast='rules') }}">Draft from the rules</a>{% endif %}

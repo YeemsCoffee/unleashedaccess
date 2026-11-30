@@ -119,18 +119,123 @@ def stores_history(r):
     return sales, history
 
 
+def stores_sales(app, today):
+    """{store: {day: ...}}: the stores' sales from Square as far back as the models train, up to
+    yesterday (today's are still coming in). {} when Square isn't set up."""
+    found = app.extensions["square"].by_store(today - dt.timedelta(weeks=forecast_ml.TRAIN_WEEKS + 6))
+    return {store: {day: v for day, v in days.items() if day < today} for store, days in found.items()}
+
+
 def refresh_forecast(app):
     """Train the store forecast's models on any orders they haven't seen (after each sync, in the
     background, so the page doesn't wait for it)."""
     with app.app_context():
         try:
-            _, history = stores_history(app.extensions["unleashed"]["reports"])
+            r = app.extensions["unleashed"]["reports"]
+            _, history = stores_history(r)
             if any(history.values()):
-                app.extensions["forecast_models"].current(history, wait=True)
+                app.extensions["forecast_models"].current(history, wait=True, sales=stores_sales(app, r.today))
         except forecast_ml.NotTrained:
             pass  # too little to train on yet; the page says so
         except Exception as e:  # noqa: BLE001 (the sync, and the rules, carry on)
             app.logger.warning("Training the store forecast after the sync failed: %s", e)
+
+
+# ---------------------------------------------------------------- Square (admins, under Settings)
+
+_square_work = {"thread": None}
+
+
+def sync_square(app, force=False):
+    """Read the stores' sales from Square (square.py), when it's set up: after each sync, and
+    from the Sync button. Another instance having done it in the last 10 minutes is enough,
+    unless `force`. Returns what was read, or None when nothing was."""
+    import square
+    with app.app_context():
+        client = square.client_for(app.config)
+        sales = app.extensions["square"]
+        if client is None:
+            return None
+        state = sales.state()
+        if not force and state.get("synced_at") and state.get("complete"):
+            try:
+                age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(state["synced_at"]).replace(tzinfo=dt.timezone.utc)
+                if age < dt.timedelta(minutes=10):
+                    return None
+            except ValueError:
+                pass
+        try:
+            return sales.sync(client)
+        except square.SquareError as e:
+            app.logger.warning("Square wasn't read: %s", e)
+        except Exception as e:  # noqa: BLE001 (the sync, and the forecast, carry on)
+            app.logger.warning("Reading Square failed: %s", e)
+        return None
+
+
+@bp.route("/settings/square", methods=["GET", "POST"])
+@admin_only
+def square_setup():
+    """Square: whether it's connected, which location is which store, and the sales read."""
+    import threading
+
+    import square
+    config, sales = current_app.config, current_app.extensions["square"]
+    client = square.client_for(config)
+    back = url_for("dash.square_setup")
+    stores = [(code, name) for code, name in _store_names().items()]
+    if request.method == "POST":
+        action = request.form.get("action")
+        if client is None:
+            flash("Square isn't connected yet: it needs SQUARE_ACCESS_TOKEN in the settings.", "warn")
+        elif action == "locations":
+            try:
+                sales.save_locations(client.locations())
+                flash("Read the locations from Square.", "ok")
+            except square.SquareError as e:
+                flash(str(e), "warn")
+        elif action == "stores":
+            known = {code for code, _ in stores}
+            chosen = {l["location_id"]: request.form.get(f"store-{l['location_id']}", "") for l in sales.locations()}
+            if any(code and code not in known for code in chosen.values()):
+                flash("Choose each location's store from the list.", "warn")
+            else:
+                try:
+                    sales.set_stores(chosen, _person())
+                    flash("Saved which location is which store. Its sales are read at the next sync, or press Sync now.", "ok")
+                except square.SquareError as e:
+                    flash(str(e), "warn")
+        elif action == "sync":
+            working = _square_work["thread"]
+            if working is not None and working.is_alive():
+                flash("Square is being read now.", "ok")
+            else:
+                app = current_app._get_current_object()
+                _square_work["thread"] = threading.Thread(target=sync_square, args=(app, True), name="square-sync", daemon=True)
+                _square_work["thread"].start()
+                flash("Reading Square now, in the background. Open this page again in a minute to see how far it's got.", "ok")
+        return redirect(back)
+    today = reports().today
+    locations = sales.locations()
+    for l in locations:
+        l["week"] = None
+        if l["store_code"] and l["last"]:
+            rows = sales.db.query("SELECT SUM(net) AS net, SUM(orders) AS orders FROM square_days WHERE location_id = ? AND day > ?",
+                                  (l["location_id"], (today - dt.timedelta(days=7)).isoformat()))
+            l["week"] = rows[0] if rows and rows[0]["net"] is not None else None
+            l["top"] = sales.top_items(l["location_id"], today - dt.timedelta(days=7), today, 5)
+    working = _square_work["thread"]
+    return render_template("dash/square.html", connected=client is not None, mock=bool(config.get("SQUARE_MOCK")),
+                           environment=config.get("SQUARE_ENVIRONMENT") or "production", locations=locations, stores=stores,
+                           state=sales.state(), syncing=working is not None and working.is_alive(),
+                           weeks=square.HISTORY_WEEKS, target=today - dt.timedelta(weeks=square.HISTORY_WEEKS))
+
+
+def _store_names():
+    """{store code: name} for the stores (Settings -> COGS)."""
+    r = reports()
+    names = {c.get("CustomerCode"): c.get("CustomerName") or c.get("CustomerCode") for c in r.customers()}
+    return {code: names.get(code, code) for code in r.cogs_settings()["stores"]}
 
 
 LIKE_KEY = "forecast_like"  # {a new store: {"like": the store it's forecast like, "scale": percent}}
@@ -168,9 +273,11 @@ def store_forecasts(only=None):
     today = r.today
     names = {c.get("CustomerCode"): c.get("CustomerName") or c.get("CustomerCode") for c in r.customers()}
     sales, history = stores_history(r)
+    sold = stores_sales(current_app, today)
+    views = forecast_ml.sales_views(sold)
     model = {"problem": None, "stale": False}
     try:
-        model.update(current_app.extensions["forecast_models"].current(history))
+        model.update(current_app.extensions["forecast_models"].current(history, sales=sold))
     except forecast_ml.NotTrained as e:
         model["problem"] = str(e)
     except Exception as e:  # noqa: BLE001 (the rules carry on alone)
@@ -180,12 +287,12 @@ def store_forecasts(only=None):
     found = []
     for code in sales:
         store = {"code": code, "name": names.get(code, code), **forecast.store_forecast(sales[code], today),
-                 "models": {}, "better": None, "like": None}
+                 "models": {}, "better": None, "like": None, "sold": _sold_lately(sold.get(code), today)}
         rules = {l["product_code"]: l for l in store["lines"] + store["not_due"]}
         expected = {}
         if store["enough"] and not model["problem"]:
             try:
-                rows = forecast_ml.product_rows(history[code], store["next_date"], chain, code)
+                rows = forecast_ml.product_rows(history[code], store["next_date"], chain, code, views.get(code))
                 for kind in forecast_ml.KINDS:
                     part = model.get(kind) or {}
                     if not part.get("model"):
@@ -245,6 +352,21 @@ def store_forecasts(only=None):
                        "qty": max(round(l["qty"] * scale), 1) if float(l["qty"]).is_integer() else round(l["qty"] * scale, 2)}
                       for l in lines]}
     return [s for s in found if not only or s["code"] == only], model
+
+
+def _sold_lately(days, today):
+    """A store's sales (from Square) over the last 7 days against its usual week: {"net", "usual"
+    (its average week over the 4 before), "change" (0.1: up 10%; None without the 4 weeks), "to":
+    the last day there are sales for}; None without any lately."""
+    if not days:
+        return None
+    week = [days[d]["net"] for d in days if today - dt.timedelta(days=7) <= d < today]
+    before = [days[d]["net"] for d in days if today - dt.timedelta(days=35) <= d < today - dt.timedelta(days=7)]
+    if not week:
+        return None
+    usual = sum(before) / len(before) * 7 if len(before) >= 14 else None
+    net = sum(week) / len(week) * 7
+    return {"net": net, "usual": usual, "change": (net - usual) / usual if usual else None, "to": max(days)}
 
 
 @bp.get("/store-orders/forecast")

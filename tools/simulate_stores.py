@@ -30,6 +30,15 @@ STORES = [
 ]
 
 
+# What each product goes into at the till: the category it sells under, how many are sold for each
+# unit used, and the price of one. (Cups and the like go out with every drink: no category.)
+SOLD_AS = {"MILK-WHL": ("Lattes", 14, 5.5), "MILK-OAT": ("Lattes", 8, 6.25), "MILK-ALM": ("Lattes", 8, 6.25),
+           "CREAM": ("Drip coffee", 30, 3.5), "COLD-BREW": ("Cold brew", 12, 5.0), "ESPRESSO": ("Lattes", 0, 0),
+           "DECAF": ("Drip coffee", 40, 3.5), "MATCHA": ("Matcha", 10, 6.5), "SWEET-CREAM": ("Cold brew", 0, 0),
+           "TEA-CHAI": ("Tea", 12, 5.5), "TEA-BLACK": ("Tea", 60, 3.75), "LEMONADE": ("Lemonade", 8, 4.5),
+           "PASTRY-BOX": ("Pastries", 12, 4.25)}
+
+
 def _poisson(rng, mean):
     """A count around `mean` (a normal one when it's large)."""
     if mean <= 0:
@@ -44,10 +53,13 @@ def _poisson(rng, mean):
         k += 1
 
 
-def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04):
+def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04, sales=None):
     """{store: [{"date", "numbers", "lines": {code: qty}, "names"}]} up to `end`, as
-    forecast.store_orders() gives them."""
+    forecast.store_orders() gives them. `sales`: a dict to fill with what each store's tills took
+    each day, as SquareSales.by_store() gives it ({store: {day: {"orders", "net", "categories":
+    {category: quantity}}}}): what was sold is what was used, give or take."""
     rng = random.Random(seed)
+    till = random.Random(seed + 1000)  # its own chance, so the orders are the same with or without
     found = {}
     for name, size, days, weekend, growth, age in stores:
         # A store doesn't carry everything: the big ones nearly all, the small ones the main lines.
@@ -83,8 +95,19 @@ def chain(end, seed=3, stores=STORES, products=PRODUCTS, miss=0.04):
                 if lines:
                     orders.append({"date": day, "numbers": [f"{name}-{len(orders) + 1}"], "lines": lines,
                                    "names": {c: c.replace("-", " ").title() for c in lines}})
+            sold, net = {}, 0.0
             for code, daily, pack, kept, summer in carried:
-                stock[code] = max(stock[code] - _poisson(rng, use(code, daily, summer, day)), 0.0)
+                used = _poisson(rng, use(code, daily, summer, day))
+                # What isn't on the shelf isn't sold.
+                used = min(used, stock[code])
+                stock[code] = max(stock[code] - used, 0.0)
+                category, each, price = SOLD_AS.get(code, (None, 0, 0))
+                if sales is not None and category and each:
+                    count = max(round(used * each * till.lognormvariate(0, 0.08)), 0)
+                    sold[category] = sold.get(category, 0) + count
+                    net += count * price
+            if sales is not None:
+                sales.setdefault(name, {})[day] = {"orders": round(sum(sold.values()) / 1.6), "net": round(net, 2), "categories": sold}
         found[name] = orders
     return found
 

@@ -530,3 +530,38 @@ CREATE TABLE IF NOT EXISTS forecast_models (
     trained_at  TEXT NOT NULL,
     payload     TEXT NOT NULL
 );
+
+-- Square (square.py): the Square locations, and which store (Unleashed CustomerCode) each one is.
+CREATE TABLE IF NOT EXISTS square_locations (
+    location_id TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    timezone    TEXT,
+    active      INTEGER NOT NULL DEFAULT 1,
+    store_code  TEXT,                          -- none: not one of the stores
+    updated_by  TEXT,
+    updated_at  TEXT NOT NULL
+);
+
+-- Each location's days as read from Square: the sales taken and the net sales. A day that's
+-- here has been read, with or without sales.
+CREATE TABLE IF NOT EXISTS square_days (
+    location_id TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    orders      INTEGER NOT NULL,
+    net         REAL NOT NULL,                 -- after discounts, before tax and tips
+    synced_at   TEXT NOT NULL,
+    PRIMARY KEY (location_id, day)
+);
+
+-- ... and how many of each item sold that day. Daily totals only: no orders, payments or customers.
+CREATE TABLE IF NOT EXISTS square_sales (
+    location_id TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    item_key    TEXT NOT NULL,                 -- the item variation's id in Square's catalogue, or its name
+    name        TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    qty         REAL NOT NULL,
+    net         REAL NOT NULL,
+    PRIMARY KEY (location_id, day, item_key)
+);
+CREATE INDEX IF NOT EXISTS square_sales_day ON square_sales (day);

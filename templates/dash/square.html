@@ -1,0 +1,53 @@
+{% extends "dash/base.html" %}
+{% block title %}Square{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Square</h1></div>
+<p class="muted">Each store's sales from its tills, for the <a href="{{ url_for('dash.store_forecast') }}">store forecast</a>: what a store sells today is what
+  it orders from the warehouse in a few days. Core only reads from Square, and keeps daily totals only (the sales taken, net sales, and how
+  many of each item): no single order, payment or customer.</p>
+<section class="card">
+  <dl class="facts">
+    <div><dt>Connection</dt><dd>{% if mock %}A made-up Square (for trying it out){% elif connected %}Connected ({{ environment }}){% else %}Not set up{% endif %}</dd></div>
+    <div><dt>Last read</dt><dd>{{ state.synced_at|local if state.synced_at else 'Never' }}</dd></div>
+    <div><dt>History</dt><dd>{% if not state.synced_at %}—{% elif state.complete %}All {{ weeks }} weeks{% else %}Still being carried back (to {{ target|d }}), a little more each sync{% endif %}</dd></div>
+  </dl>
+  {% if state.error %}<p class="recon recon-warn">! {{ state.error }}</p>{% endif %}
+  {% if not connected %}
+  <p class="recon recon-warn">! Square isn't connected. In the Square Developer Dashboard, make an application and copy its production
+    <strong>access token</strong> (it needs to read orders, items and locations: ORDERS_READ, ITEMS_READ, MERCHANT_PROFILE_READ). Put it in
+    Core's environment settings as <span class="mono">SQUARE_ACCESS_TOKEN</span>, where the Unleashed keys are; never in a message or a file.
+    Core restarts when it's applied, and this page then lists your locations.</p>
+  {% else %}
+  <form method="post" class="filters">
+    <button class="btn" name="action" value="locations">Read the locations from Square</button>
+    <button class="btn btn-primary" name="action" value="sync" {{ 'disabled' if syncing }}>{{ 'Reading Square now…' if syncing else 'Sync now' }}</button>
+  </form>
+  {% endif %}
+</section>
+{% if connected %}
+<form method="post" class="card">
+  <h2>Which location is which store</h2>
+  <p class="muted small">Only a location that's a store is read. The stores are the customers ticked as stores under
+    <a href="{{ url_for('dash.cogs_setup') }}">Settings → COGS</a>.</p>
+  <div class="table-wrap"><table class="square-stores">
+    <thead><tr><th>Square location</th><th>Store</th><th>Sales kept</th><th class="num">Last 7 days</th><th>Best sellers, last 7 days</th></tr></thead>
+    <tbody>
+    {% for l in locations %}
+    <tr>
+      <td>{{ l.name }}{% if not l.active %} <span class="muted small">(inactive in Square)</span>{% endif %}<div class="muted small">{{ l.timezone }}</div></td>
+      <td><select name="store-{{ l.location_id }}" aria-label="Store for {{ l.name }}"><option value="">Not a store</option>
+        {% for code, name in stores %}<option value="{{ code }}" {{ 'selected' if l.store_code == code }}>{{ name }}</option>{% endfor %}</select></td>
+      <td>{% if l.first %}{{ l.first|d }} to {{ l.last|d }}<div class="muted small">{{ l.days }} days</div>{% else %}<span class="muted">None yet</span>{% endif %}</td>
+      <td class="num">{% if l.week %}{{ l.week.net|money(false) }}<div class="muted small">{{ l.week.orders }} sales</div>{% else %}—{% endif %}</td>
+      <td class="small">{% for i in l.top or [] %}{{ i.name }} ({{ i.qty|qty }}){{ ', ' if not loop.last }}{% else %}<span class="muted">—</span>{% endfor %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">No locations read yet: press "Read the locations from Square".</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if not stores %}<p class="recon recon-warn">! No stores yet: tick the customers that are stores under Settings → COGS first.</p>{% endif %}
+  <div class="run-actions"><button class="btn btn-primary" name="action" value="stores" {{ 'disabled' if not locations }}>Save</button></div>
+</form>
+{% endif %}
+{% endblock %}

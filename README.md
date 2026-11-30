@@ -271,6 +271,8 @@ when it is (as where the size falls in the product's own range, so a product alw
   whether they're ordering more or less of it than a month ago (a season or a promotion shows
   there before one store's own record does), and what size it would be here if this store took
   it like they do, for its size.
+- **The store's sales**, when Square is connected (see *Square* below): whether it has sold more
+  than usual since its last order and this week, and what this product does after strong sales.
 - How many orders the store has made (a new store's own record counts for less), the day of the
   week and the time of year.
 
@@ -315,6 +317,46 @@ store's last 20 orders: the rules got 49% of an order right, the simple model 52
 
 Needs `numpy`, and `scikit-learn` for the boosted kind (both in requirements.txt). Without
 scikit-learn the boosted column says so and the rest carries on; without numpy, the rules alone.
+
+## Square: the stores' sales, for the forecast
+
+Settings → **Square** (admins). A store orders from the warehouse what it has sold, a few days
+later. Its sales orders only show that after the fact; Square shows it the day it happens. So
+Core reads each store's Square location and gives the store forecast's trained models what the
+tills took.
+
+- **Connecting**: in the Square Developer Dashboard, make an application and copy its production
+  **access token** (it needs ORDERS_READ, ITEMS_READ and MERCHANT_PROFILE_READ). Set it as
+  `SQUARE_ACCESS_TOKEN` in Core's environment, where the Unleashed keys are (never in a file in
+  the repository). `SQUARE_ENVIRONMENT` is `production` unless set to `sandbox`. Core only ever
+  reads from Square.
+- **Which location is which store**: on the page, *Read the locations from Square*, then choose
+  each location's store (the customers ticked as stores under Settings → COGS) and Save. Only a
+  location that's a store is read.
+- **What's kept**: for each location and day, the sales taken, the net sales (after discounts,
+  before tax and tips) and how many of each item sold, with its category in Square's catalogue
+  (its reporting category when it has one). Daily totals only: no order, payment or customer.
+  A day is the location's own day (its time zone in Square); a sale counts on the day its order
+  closed, a refund on the day it was made.
+- **Syncing**: after each Unleashed sync the last 3 days are read again (late orders, refunds)
+  and the history is carried further back, two weeks at a time for a couple of minutes, until it
+  reaches 80 weeks. A busy chain's history takes a day or so of syncs to arrive; the page shows
+  how far it's got. **Sync now** does a round straight away.
+- **What the forecast does with it** (`forecast_ml.py`): for each product on each order, whether
+  the store has sold more or less than its usual since its last order, and this week; what *this
+  product* has done after strong sales before; and whether the kind of item it goes into (the
+  Square category its order sizes have followed most closely) is selling more than usual. No
+  recipes are needed: which sales move which product is learned from the store's own orders.
+  The models train again when there's another day of sales. A store without Square is forecast
+  as before.
+
+On the made-up chain (see above), with each store's sales: the boosted model got 55% of an order
+right against 53% without them, and 56% against 53% for the biggest daily store (the rules: 49%).
+
+It reads Square's Orders API (`POST /v2/orders/search`, COMPLETED orders by when they closed),
+`GET /v2/locations` and `GET /v2/catalog/list`, as Square documents them; it has been tried
+against a made-up Square (`square.MockSquare`, the same pages, cursors and filters), not yet
+against a live account. The first *Read the locations* on yours is the check.
 
 ## Batches: expiry and trace
 
@@ -1107,6 +1149,8 @@ Calculator for your region.
 | `MAIL_FROM` | — | Who emails to vendors are from, e.g. `Yeems Coffee Purchasing <purchasing@yourdomain.com>` (an address the mail server lets you send as) |
 | `COMPANY_NAME` | `Yeems Coffee` | The business's name on emails to vendors |
 | `DAILY_EMAIL_HOUR` | `7` | The morning "needs attention" email goes after this hour, business time |
+| `SQUARE_ACCESS_TOKEN` | *(none)* | A Square access token (orders, items and locations, read only): the stores' sales, for the store forecast |
+| `SQUARE_ENVIRONMENT` | `production` | `production` or `sandbox` |
 | `PUBLIC_URL` | — | Core's address, e.g. `https://dashboard.yeemscoffee.com`, for the links in emails |
 | `WEB_CONCURRENCY`, `GUNICORN_THREADS` | `1`, `8` | gunicorn workers and threads (`gunicorn.conf.py`) |
 | `ENV_FILE` | `.env` | Settings file to load instead of `.env` |
@@ -1130,7 +1174,8 @@ unleashedaccess/
 ├── reorder.py          # vendor delivery schedules and the reorder plan (when and how much to order)
 ├── forecast.py         # what each store will order next, from its sales orders (admins only): the rules
 ├── forecast_ml.py      # ... and the trained models beside them, fitted across all stores (regressions; boosted trees)
-├── reorder_pages.py    # their pages: reorder plan, delivery schedules, store forecast
+├── reorder_pages.py    # their pages: reorder plan, delivery schedules, store forecast, Settings → Square
+├── square.py           # the stores' sales from Square, kept by day (for the store forecast)
 ├── waste.py            # the waste log kept beside the adjustments it posts
 ├── vendor_email.py     # vendors that take purchase orders by email; the email and its PDF; sending (Microsoft 365 or SMTP)
 ├── simple_pdf.py       # a small PDF writer (text, lines, boxes) with nothing to install

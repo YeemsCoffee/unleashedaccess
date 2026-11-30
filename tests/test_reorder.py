@@ -299,6 +299,76 @@ class TrainedForecastTests(unittest.TestCase):
         self.assertEqual((cake["on"], cake["size"]), (0.0, None))
         self.assertIsNone(forecast_ml.chain_view(index, "A", "MILK", MON - dt.timedelta(days=30)))  # nobody else had ordered yet
 
+    def test_a_stores_sales_against_its_usual(self):
+        days = {MON - dt.timedelta(days=n): {"net": 200.0 if n <= 3 else 100.0, "orders": 10,
+                                            "categories": {"Lattes": 40 if n <= 3 else 20, "Tea": 5}}
+                for n in range(1, 40) if n != 20}  # a day missing: closed, or not read
+        sold = forecast_ml.StoreSales(days)
+        self.assertEqual(sold.categories, ["Lattes", "Tea"])
+        pace, by_category = sold.pace(MON - dt.timedelta(days=3), MON)
+        # Twice its usual day (the 28 days before, one of them missing), in logs; tea the same as ever.
+        self.assertAlmostEqual(pace, 0.693, places=2)
+        self.assertAlmostEqual(by_category[0], 0.693, places=2)
+        self.assertAlmostEqual(by_category[1], 0.0)
+        self.assertAlmostEqual(sold.pace(MON - dt.timedelta(days=10), MON - dt.timedelta(days=5))[0], 0.0)
+        self.assertEqual(sold.pace(MON + dt.timedelta(days=5), MON + dt.timedelta(days=9)), (None, [None, None]))  # no sales yet
+        self.assertEqual(forecast_ml.StoreSales({}).pace(MON, MON + dt.timedelta(days=1)), (None, []))
+
+    def test_it_learns_what_the_tills_show(self):
+        """Orders that follow what was sold since the last one: milk the store's sales as a whole,
+        matcha the matcha drinks. The gap is always the same, so only the sales can say."""
+        import random
+        stores, sales = {}, {}
+        for name, seed in (("A", 5), ("B", 9)):
+            rng, days, found = random.Random(seed), {}, []
+            start = MON - dt.timedelta(days=400)
+            for n in range(400):
+                busy = rng.choice([0.6, 0.8, 1.0, 1.2, 1.6])
+                matcha = rng.choice([4, 8, 12, 20])
+                days[start + dt.timedelta(days=n)] = {"net": 1000.0 * busy + matcha * 6, "orders": round(180 * busy),
+                                                      "categories": {"Lattes": round(170 * busy), "Matcha": matcha}}
+                if n >= 40 and n % 3 == 0:
+                    since = [days[start + dt.timedelta(days=k)] for k in range(n - 3, n)]
+                    lines = {"MILK": round(sum(d["categories"]["Lattes"] for d in since) / 30), "CUPS": 5,
+                             "MATCHA": max(round(sum(d["categories"]["Matcha"] for d in since) / 6), 1)}
+                    found.append({"date": start + dt.timedelta(days=n), "numbers": [f"{name}-{n}"], "lines": lines,
+                                  "names": {c: c.title() for c in lines}})
+            stores[name], sales[name] = found, days
+
+        def average(found):
+            return sum(found.values()) / len(found)
+
+        blind = forecast_ml.train(stores)["simple"]
+        seeing = forecast_ml.train(stores, sales=sales)
+        self.assertEqual(seeing["with_sales"], ["A", "B"])
+        self.assertGreater(average(seeing["simple"]["accuracy"]), 0.85)
+        self.assertGreater(average(seeing["simple"]["accuracy"]), average(blind["accuracy"]) + 0.08)
+        self.assertNotEqual(forecast_ml.fingerprint(stores), forecast_ml.fingerprint(stores, sales))
+        # The newest day is still being added to: it doesn't make them train again; a settled one does.
+        later = {**sales, "A": {**sales["A"], MON: {"net": 5.0, "orders": 1, "categories": {}}}}
+        newest = max(sales["A"])
+        still = {**sales, "A": {**sales["A"], newest: dict(sales["A"][newest], net=1.0)}}
+        self.assertEqual(forecast_ml.fingerprint(stores, sales), forecast_ml.fingerprint(stores, still))
+        self.assertNotEqual(forecast_ml.fingerprint(stores, sales), forecast_ml.fingerprint(stores, later))
+        # Asked after a strong few days and after a slow few: more milk, and the cups the same.
+        views = forecast_ml.sales_views(sales)
+        last = stores["A"][-1]["date"]
+        day = last + dt.timedelta(days=3)
+
+        def asked(busy, matcha):
+            mine = dict(sales["A"])
+            for k in range(3):
+                mine[last + dt.timedelta(days=k)] = {"net": 1000.0 * busy + matcha * 6, "orders": 100,
+                                                     "categories": {"Lattes": round(170 * busy), "Matcha": matcha}}
+            rows = forecast_ml.product_rows(stores["A"], day, forecast_ml.chain_index(stores), "A", forecast_ml.StoreSales(mine))
+            return {a["product_code"]: a["qty"] for a in forecast_ml.answer(seeing["simple"]["model"], rows, "A")}
+
+        strong, slow = asked(1.6, 20), asked(0.6, 4)
+        self.assertGreater(strong["MILK"], slow["MILK"] + 5)
+        self.assertGreater(strong["MATCHA"], slow["MATCHA"] + 3)
+        self.assertEqual((strong["CUPS"], slow["CUPS"]), (5.0, 5.0))
+        self.assertIsNotNone(views["A"].first)
+
     def test_a_chain_of_ten_stores_with_the_boosted_kind(self):
         try:
             import sklearn  # noqa: F401

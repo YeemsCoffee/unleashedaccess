@@ -62,6 +62,10 @@ def create_app(test_config=None):
         # Core's app registration in Microsoft Entra (with the Mail.Send application permission).
         MS_TENANT_ID=env("MS_TENANT_ID", "").strip(), MS_CLIENT_ID=env("MS_CLIENT_ID", "").strip(),
         MS_CLIENT_SECRET=env("MS_CLIENT_SECRET", "").strip(),
+        # Square (store sales, for the store forecast): an access token that can read orders, items
+        # and locations. SQUARE_ENVIRONMENT: production (the default) or sandbox.
+        SQUARE_ACCESS_TOKEN=env("SQUARE_ACCESS_TOKEN", "").strip(),
+        SQUARE_ENVIRONMENT=env("SQUARE_ENVIRONMENT", "production").strip().lower(),
         # The business's name on emails to vendors.
         COMPANY_NAME=env("COMPANY_NAME", "Yeems Coffee").strip(),
         # The morning "needs attention" email goes after this hour (business time zone), and its
