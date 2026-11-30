@@ -190,7 +190,7 @@ def store_forecasts(only=None):
                     part = model.get(kind) or {}
                     if not part.get("model"):
                         continue
-                    answers = forecast_ml.answer(part["model"], rows)
+                    answers = forecast_ml.answer(part["model"], rows, code)
                     past = [dict(c, date=dt.date.fromisoformat(c["date"])) for c in part["checked"].get(code) or []]
                     store["models"][kind] = {"lines": [a for a in answers if a["qty"]], "checked": {c["date"]: c for c in past},
                                              "accuracy": part["accuracy"].get(code)}

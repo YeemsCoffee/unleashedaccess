@@ -249,9 +249,9 @@ class TrainedForecastTests(unittest.TestCase):
         last = stores["A"][-1]["date"]
         chain = forecast_ml.chain_index(stores)
         week = {a["product_code"]: a for a in forecast_ml.answer(
-            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=7), chain, "A"))}
+            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=7), chain, "A"), "A")}
         soon = {a["product_code"]: a for a in forecast_ml.answer(
-            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=2), chain, "A"))}
+            found["model"], forecast_ml.product_rows(stores["A"], last + dt.timedelta(days=2), chain, "A"), "A")}
         self.assertEqual((week["CAKE"]["qty"], soon["CAKE"]["qty"]), (2.0, 0.0))
         self.assertGreater(week["CAKE"]["chance"], 0.8)
         self.assertLess(soon["CAKE"]["chance"], 0.2)

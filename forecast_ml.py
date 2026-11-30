@@ -28,10 +28,12 @@ What they're given, for a product on an order made on a day:
 Two kinds are trained, and scored against the same orders as the rules:
 
   - **simple**: a logistic regression and a ridge regression (numpy). Steady on little data, and
-    its weights can be read.
+    its weights can be read. Each store has its own, fitted to every store's orders with that
+    store's own counting 4 times the others': what the stores share is learned from all of them,
+    and a big daily store still isn't read like a small twice-a-week one.
   - **boosted**: gradient-boosted trees (scikit-learn's HistGradientBoosting, 150 small trees
     each). They find what the simple one can't say: "this matters only for big stores, only on
-    Fridays". They need more data to be worth it, so they're trained once there are 2,000 product
+    Fridays" (they're told each store's orders a week and how big its orders are). They need more data to be worth it, so they're trained once there are 2,000 product
     lines to learn from. The trees are kept as plain numbers and read back with numpy, so only
     training needs scikit-learn: the pages never load it.
 
@@ -63,13 +65,15 @@ MIN_ROWS = 150          # product-on-order rows before anything is trained
 MIN_ORDERED = 40        # ... and rows where the product was ordered
 MIN_BOOSTED_ROWS = 2000  # ... and before the boosted kind is
 RIDGE = 1.0             # how hard the simple kind's weights are held toward nothing (after scaling)
+OWN_WEIGHT = 4.0        # the simple kind, for one store: its own orders count this many times the others'
+MIN_OWN_ROWS = 150      # ... once the store has this many product lines of its own
 THRESHOLDS = (0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
 MAX_REFITS = 6          # the batches the check's orders are taken in
 CHAIN_DAYS = 56         # how far back the other stores are read
 BOOSTING = {"max_iter": 150, "learning_rate": 0.06, "max_leaf_nodes": 12, "min_samples_leaf": 25,
             "l2_regularization": 1.0, "early_stopping": False, "random_state": 0}
 MODEL_NAME = "store-orders"
-VERSION = 2             # a change to what's given or the fitting: models kept from before are trained again
+VERSION = 3             # a change to what's given or the fitting: models kept from before are trained again
 KINDS = ("simple", "boosted")
 KIND_NAMES = {"rules": "the rules", "simple": "the simple model", "boosted": "the boosted model"}
 
@@ -204,6 +208,9 @@ def product_rows(history, on_day, chain=None, store=None):
     usual = sum(gaps) / len(gaps) if gaps else 0.0
     basket = sum(sum(o["lines"].values()) for o in run[-20:]) / len(run[-20:])
     seen = math.log1p(min(len(history), 200))
+    # What kind of store it is, for the trees to tell a big daily one from a small twice-a-week one.
+    weeks = max((last - run[0]["date"]).days, 7) / 7
+    shape = [len(run) / weeks, math.log(max(basket, 0.5))]
     rows = []
     for r in rules:
         code = r["product_code"]
@@ -256,7 +263,7 @@ def product_rows(history, on_day, chain=None, store=None):
             chain_size = within(_ratio(others["size"] * basket / others["basket"], base))
         rows.append({
             "product_code": code, "description": r["description"], "base": base, "spread": spread, "whole": r["whole"],
-            "rules": r["qty"],
+            "rules": r["qty"], "shape": shape,
             "on_order": [share(run[-5:]), share(run[-10:]), share(run[-20:]), that_day, 1.0 if r["qty"] else 0.0,
                          math.log1p(min(r["since"], 30)), math.log1p(min(every, 30)),
                          _ratio(r["since"] + 1, every, -2.0, 2.0), gap, lift * (gap - usual), days_since, cover_left, trend,
@@ -327,13 +334,13 @@ def _scaled(np, x, mean=None, std=None):
     return np.hstack([np.ones((x.shape[0], 1)), (x - mean) / std]), mean, std
 
 
-def fit(rows):
-    """The simple kind fitted to `rows` (training_rows()): {"kind": "simple", "on_order": {"w",
-    "mean", "std"}, "size": {...}, "threshold", "rows", "ordered"}, every number a plain float.
-    NotTrained when there's too little to fit."""
-    np = _numpy()
-    ordered = _enough(rows)
+def _fit_simple(np, rows, weight=None):
+    """The simple kind's two regressions fitted to `rows`, each counting `weight(row)` times (once
+    when left out): {"on_order": {"w", "mean", "std"}, "size": {...}, "threshold"}."""
+    ordered = [r for r in rows if r["ordered"] > 0]
     y, ys = _targets(np, rows, ordered)
+    counts = np.array([weight(r) for r in rows]) if weight else np.ones(len(rows))
+    counts_ordered = np.array([weight(r) for r in ordered]) if weight else np.ones(len(ordered))
     # Whether it's on the order: logistic regression, by Newton's method, held toward nothing.
     x, mean, std = _scaled(np, np.array([r["on_order"] for r in rows], dtype=float))
     hold = np.eye(x.shape[1]) * RIDGE
@@ -341,7 +348,8 @@ def fit(rows):
     w = np.zeros(x.shape[1])
     for _ in range(30):
         p = 1.0 / (1.0 + np.exp(-np.clip(x @ w, -30, 30)))
-        step = np.linalg.solve((x * (p * (1 - p) + 1e-6)[:, None]).T @ x + hold, x.T @ (y - p) - hold @ w)
+        step = np.linalg.solve((x * (counts * (p * (1 - p) + 1e-6))[:, None]).T @ x + hold,
+                               x.T @ (counts * (y - p)) - hold @ w)
         w += step
         if np.abs(step).max() < 1e-7:
             break
@@ -350,15 +358,38 @@ def fit(rows):
     xs, mean, std = _scaled(np, np.array([r["size"] for r in ordered], dtype=float))
     hold = np.eye(xs.shape[1]) * RIDGE
     hold[0, 0] = 0.0
-    ws = np.linalg.solve(xs.T @ xs + hold, xs.T @ ys)
-    model = {"kind": "simple", "on_order": on_order, "size": {"w": ws.tolist(), "mean": mean.tolist(), "std": std.tolist()},
-             "threshold": 0.5, "rows": len(rows), "ordered": len(ordered)}
-    chance, sizes = _answers(np, model, rows)
-    model["threshold"] = _threshold(np, chance, sizes, rows)
+    ws = np.linalg.solve((xs * counts_ordered[:, None]).T @ xs + hold, xs.T @ (counts_ordered * ys))
+    model = {"on_order": on_order, "size": {"w": ws.tolist(), "mean": mean.tolist(), "std": std.tolist()}, "threshold": 0.5}
+    # How sure it has to be: by the orders that count most (the store's own, when it's for one).
+    mine = [r for r in rows if weight(r) > 1] if weight else rows
+    chance, sizes = _one_simple(np, model, mine or rows)
+    model["threshold"] = _threshold(np, chance, sizes, mine or rows)
     return model
 
 
-def _simple_answers(np, model, rows):
+def fit(rows):
+    """The simple kind fitted to `rows` (training_rows()): {"kind": "simple", "pooled": the two
+    regressions on every store alike, "stores": {store: them again with that store's own orders
+    counting OWN_WEIGHT times the others' (a store with MIN_OWN_ROWS of its own)}, "rows",
+    "ordered"}, every number a plain float. So what the stores share is learned from all of them,
+    and each is still read mostly by how it orders itself: a big daily store isn't read like a
+    small twice-a-week one. NotTrained when there's too little to fit."""
+    np = _numpy()
+    ordered = _enough(rows)
+    own = {}
+    for r in rows:
+        own[r.get("store")] = own.get(r.get("store"), 0) + 1
+    return {"kind": "simple", "pooled": _fit_simple(np, rows), "rows": len(rows), "ordered": len(ordered),
+            "stores": {store: _fit_simple(np, rows, lambda r, store=store: OWN_WEIGHT if r.get("store") == store else 1.0)
+                       for store, n in own.items() if store is not None and n >= MIN_OWN_ROWS and len(own) > 1}}
+
+
+def _simple_answers(np, model, rows, store=None):
+    """By the store's own regressions when it has them, else the ones for every store alike."""
+    return _one_simple(np, model["stores"].get(store) or model["pooled"], rows), (model["stores"].get(store) or model["pooled"])["threshold"]
+
+
+def _one_simple(np, model, rows):
     part = model["on_order"]
     x, _, _ = _scaled(np, np.array([r["on_order"] for r in rows], dtype=float), np.array(part["mean"]), np.array(part["std"]))
     chance = 1.0 / (1.0 + np.exp(-np.clip(x @ np.array(part["w"]), -30, 30)))
@@ -368,9 +399,10 @@ def _simple_answers(np, model, rows):
 
 
 def learned(model, count=6):
-    """What weighs most in whether the simple kind expects a product, in words: [{"label", "more":
-    True when it makes it more likely, "weight"}], the heaviest first (each on the same scale)."""
-    weights = sorted(zip(ON_ORDER, model["on_order"]["w"][1:]), key=lambda nw: -abs(nw[1]))
+    """What weighs most in whether the simple kind expects a product (across every store alike), in
+    words: [{"label", "more": True when it makes it more likely, "weight"}], the heaviest first
+    (each on the same scale)."""
+    weights = sorted(zip(ON_ORDER, model["pooled"]["on_order"]["w"][1:]), key=lambda nw: -abs(nw[1]))
     out, seen = [], set()
     for name, w in weights:
         label = LABELS[name]
@@ -384,8 +416,9 @@ def learned(model, count=6):
 # ---------------------------------------------------------------- the boosted kind
 
 def _given(np, rows):
-    """Everything a row carries, for the trees: both models' columns, its usual size and its spread."""
-    return np.array([r["on_order"] + r["size"] + [math.log(r["base"]), r["spread"]] for r in rows], dtype=float)
+    """Everything a row carries, for the trees: both models' columns, its usual size and spread, and
+    the store's shape (its orders a week and how many units are on one)."""
+    return np.array([r["on_order"] + r["size"] + [math.log(r["base"]), r["spread"]] + r["shape"] for r in rows], dtype=float)
 
 
 def _trees(np, fitted):
@@ -448,7 +481,7 @@ def fit_boosted(rows):
 def _boosted_answers(np, model, rows):
     x = _given(np, rows)
     chance = 1.0 / (1.0 + np.exp(-np.clip(_trees_say(np, model["on_order"], x), -30, 30)))
-    return chance, _sizes(np, rows, _trees_say(np, model["size"], x))
+    return (chance, _sizes(np, rows, _trees_say(np, model["size"], x))), model["threshold"]
 
 
 FITTERS = {"simple": fit, "boosted": fit_boosted}
@@ -456,21 +489,23 @@ FITTERS = {"simple": fit, "boosted": fit_boosted}
 
 # ---------------------------------------------------------------- asking a model
 
-def _answers(np, model, rows):
-    """(the chance each row's product is on the order, its size if it is) as arrays."""
-    return _boosted_answers(np, model, rows) if model.get("kind") == "boosted" else _simple_answers(np, model, rows)
+def _answers(np, model, rows, store=None):
+    """((the chance each row's product is on the order, its size if it is), how sure the model
+    has to be to expect one)."""
+    return _boosted_answers(np, model, rows) if model.get("kind") == "boosted" else _simple_answers(np, model, rows, store)
 
 
-def answer(model, rows):
-    """What a model expects for `rows` (product_rows()): [{"product_code", "description", "qty"
-    (0: not expected), "chance" (0 to 1 that it's on the order), "size" (how much if it is)}],
-    biggest first."""
+def answer(model, rows, store=None):
+    """What a model expects for `rows` (product_rows() for one store's order; `store`: which, for
+    the simple kind's own reading of it): [{"product_code", "description", "qty" (0: not
+    expected), "chance" (0 to 1 that it's on the order), "size" (how much if it is)}], biggest
+    first."""
     if not rows:
         return []
     np = _numpy()
-    chance, sizes = _answers(np, model, rows)
+    (chance, sizes), sure = _answers(np, model, rows, store)
     out = [{"product_code": r["product_code"], "description": r["description"], "chance": float(c), "size": float(s),
-            "qty": float(s) if c >= model["threshold"] else 0.0}
+            "qty": float(s) if c >= sure else 0.0}
            for r, c, s in zip(rows, chance.tolist(), sizes.tolist())]
     out.sort(key=lambda r: (-r["qty"], r["description"].lower()))
     return out
@@ -507,7 +542,7 @@ def checked(rows, orders_by_store, count=forecast.CHECKED_ORDERS, fitter=fit, re
             model, given = model_for.get(order["date"]), by_order.get((store, order["date"]))
             if model is None or not given:
                 continue
-            guess = answer(model, given)
+            guess = answer(model, given, store)
             by_code = {g["product_code"]: g for g in guess}
             lines = [{"product_code": c, "description": order["names"].get(c) or (by_code.get(c) or {}).get("description") or c,
                       "predicted": (by_code.get(c) or {}).get("qty", 0), "ordered": order["lines"].get(c, 0)}

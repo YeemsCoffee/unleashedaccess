@@ -277,16 +277,24 @@ when it is (as where the size falls in the product's own range, so a product alw
 The two kinds:
 
 - **Simple**: a logistic regression and a ridge regression (numpy). Steady on little data, and
-  the page lists what weighs most in it (*What the simple model goes by*).
+  the page lists what weighs most in it (*What the simple model goes by*). **Each store has its
+  own**, fitted to every store's orders with that store's own counting 4 times the others' (once
+  it has 150 product lines of its own).
 - **Boosted**: gradient-boosted trees (scikit-learn's HistGradientBoosting: 150 small trees for
   each of the two questions). They find what the simple one can't say ("this matters only for
-  big stores, only on Fridays"), and need more data to be worth it: they're trained once there
+  big stores, only on Fridays"; they're told each store's orders a week and how big its orders
+  are), and need more data to be worth it: they're trained once there
   are 2,000 product lines on past orders. The trees are kept as plain numbers and read back with
   numpy (and checked against scikit-learn's own answers when they're made), so only training
   loads scikit-learn: the pages never do.
 
+**No store is given another's order.** Every quantity starts from the store's own usual size for
+the product, and the models only say where in that store's own range the next order falls; what
+the stores share is *how* ordering behaves (what a long gap does, what a rising trend does), not
+how much. So a store selling three times another's volume is still forecast at its own sizes.
+
 **They learn each new order by themselves**: after every sync the models are trained again in
-the background if there are orders they haven't seen (about 10 seconds for ten stores), and kept
+the background if there are orders they haven't seen (about 20 seconds for ten stores), and kept
 in the database (`forecast_models`, as JSON) for every instance. A page opened before that's
 done shows the last ones and says they're learning the newest orders. Their scores are honest:
 the orders they're checked on are taken in up to 6 batches, oldest first, each read by models
@@ -302,7 +310,7 @@ what the others have taught them.
 
 On a made-up chain of ten stores (`tools/simulate_stores.py`: different sizes, order days,
 seasons, growth, missed orders and two new openings, with a lot of chance in it), over each
-store's last 20 orders: the rules got 49% of an order right, the simple model 51%, the boosted
+store's last 20 orders: the rules got 49% of an order right, the simple model 52%, the boosted
 53%. Real stores will differ; the page shows what each is getting on yours.
 
 Needs `numpy`, and `scikit-learn` for the boosted kind (both in requirements.txt). Without
