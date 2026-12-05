@@ -1,15 +1,20 @@
 {% extends "dash/base.html" %}
-{% block title %}Complete {{ so.number }}{% endblock %}
+{% block title %}{{ ('Batches for ' if assign else 'Complete ') ~ so.number }}{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Complete sales order {{ so.number }}</h1>
+  <h1>{{ 'Assign batches: sales order' if assign else 'Complete sales order' }} {{ so.number }}</h1>
   <a href="{{ url_for('dash.sales_detail', number=so.number) }}">← Back</a>
 </div>
 {% if write_problem %}<p class="recon recon-warn">! {{ write_problem }}</p>{% endif %}
 {% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
-<form method="post" class="card maint-form" onsubmit='return confirm({{ ("Complete " ~ so.number ~ "? The stock goes out in Unleashed, and a completed order can't be changed.")|tojson }})'>
+<form method="post" class="card maint-form" {% if not assign %}onsubmit='return confirm({{ ("Complete " ~ so.number ~ "? The stock goes out in Unleashed, and a completed order can't be changed.")|tojson }})'{% endif %}>
+  {% if assign %}
+  <p>{{ so.customer_name }}: choose the batches to pick for each product tracked by batch. They're saved on the order in Unleashed (nothing
+    leaves stock yet), printed on the packing slip, and filled in when it's completed.</p>
+  {% else %}
   <p>{{ so.customer_name }}: completing it takes these out of stock{{ (' in ' ~ so.warehouse) if so.warehouse }} in Unleashed, today.
     A completed order can't be changed or deleted.</p>
+  {% endif %}
   <div class="table-wrap"><table>
     <thead><tr><th>Product</th><th class="num">Quantity</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
     <tbody>{% for l in so.lines %}<tr><td>{{ l.product_code }} <span class="muted">{{ l.description }}</span></td><td class="num">{{ l.qty|qty }}</td>
@@ -34,11 +39,13 @@
       <label>Quantity <input class="qty-input" type="number" name="batch-qty-{{ l.guid }}" min="0" step="any"></label></div></template>
     <button type="button" class="btn btn-quiet" data-add-order-batch>+ Another batch</button>
   </div>
-  <p class="muted small">Filled in first-expiring first from what's in stock{% if have %}:
+  {% set kept = l.batches and (l.batches|sum(attribute='qty') - l.qty)|abs < 0.000001 %}
+  <p class="muted small">{{ 'The batches assigned on the order.' if kept else "Filled in first-expiring first from what's in stock" }}{% if have %}
+    In stock{{ ' here' if so.warehouse }}:
     {% for b in have %}{{ b.number }} ({{ b.qty|qty }}{{ (', expires ' ~ (b.expiry|d)) if b.expiry }}){{ ', ' if not loop.last }}{% endfor %}{% endif %}.</p>
   {% endfor %}
 
-  <div class="run-actions"><button class="btn btn-primary" {{ 'disabled' if write_problem }}>Complete {{ so.number }}</button>
+  <div class="run-actions"><button class="btn btn-primary" {{ 'disabled' if write_problem }}>{{ 'Save the batches' if assign else 'Complete ' ~ so.number }}</button>
     <a class="btn" href="{{ url_for('dash.sales_detail', number=so.number) }}">Cancel</a></div>
 </form>
 {% endblock %}

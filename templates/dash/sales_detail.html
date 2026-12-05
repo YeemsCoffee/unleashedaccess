@@ -17,17 +17,24 @@
   </dl>
   {% if so.comments %}<p class="instructions">{{ so.comments }}</p>{% endif %}
   {% if so.status in ('Parked', 'Placed', 'Backordered') %}
+  {% if needs_batches %}<p class="recon recon-warn">! {{ needs_batches|length }} product{{ 's' if needs_batches|length != 1 }} tracked by batch
+    {{ "don't" if needs_batches|length != 1 else "doesn't" }} have {{ 'their' if needs_batches|length != 1 else 'its' }} batches yet
+    ({{ needs_batches|join(', ') }}): assign them before packing, so the slip says which to pick.</p>{% endif %}
   <div class="run-actions">
-    <a class="btn btn-primary" href="{{ url_for('dash.sales_order_complete', number=so.number) }}">Complete…</a>
+    {% if tracked %}<a class="btn {{ 'btn-primary' if needs_batches }}" href="{{ url_for('dash.sales_order_batches', number=so.number) }}">{{ 'Assign batches…' if needs_batches else 'Change batches…' }}</a>{% endif %}
+    <a class="btn" href="{{ url_for('dash.sales_order_slip', number=so.number) }}" target="_blank" rel="noopener">Print packing slip</a>
+    <a class="btn {{ 'btn-primary' if not needs_batches }}" href="{{ url_for('dash.sales_order_complete', number=so.number) }}">Complete…</a>
     <a class="btn" href="{{ url_for('dash.sales_order_edit', number=so.number) }}">Edit</a>
     {% if so.status == 'Parked' %}<form method="post" action="{{ url_for('dash.sales_order_delete', number=so.number) }}"
       onsubmit='return confirm({{ ("Delete " ~ so.number ~ " in Unleashed?")|tojson }})'><button class="btn btn-quiet">Delete</button></form>{% endif %}
   </div>
   {% elif so.status == 'Completed' %}
-  <div class="run-actions"><a class="btn" href="{{ url_for('dash.sales_order_credit', number=so.number) }}">Credit / return…</a></div>{% endif %}
+  <div class="run-actions"><a class="btn" href="{{ url_for('dash.sales_order_slip', number=so.number) }}" target="_blank" rel="noopener">Print packing slip</a>
+    <a class="btn" href="{{ url_for('dash.sales_order_credit', number=so.number) }}">Credit / return…</a></div>{% endif %}
   <div class="table-wrap"><table>
     <thead><tr><th>Product</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Line total</th><th class="num">Avg landed cost</th><th class="num">Line cost</th></tr></thead>
-    <tbody>{% for l in so.lines %}<tr><td>{{ l.product_code }}</td><td>{{ l.description }}{% if l.batches %}<div class="muted small">Batch {% for b in l.batches %}{{ b.number }} ({{ b.qty|qty }}){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}</td><td class="num">{{ l.qty|qty }}</td><td class="num">{{ l.unit_price|money }}</td><td class="num">{{ l.line_total|money }}</td><td class="num">{{ l.unit_cost|money }}</td><td class="num">{{ l.cost|money }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for l in so.lines %}<tr><td>{{ l.product_code }}</td><td>{{ l.description }}{% if l.batches %}<div class="muted small">Batch {% for b in l.batches %}{{ b.number }} ({{ b.qty|qty }}){{ ', ' if not loop.last }}{% endfor %}{% if l.guid in part %} <span class="due-late">doesn't cover all {{ l.qty|qty }}</span>{% endif %}</div>
+      {% elif l.product_code in tracked and so.status in ('Parked', 'Placed', 'Backordered') %}<div class="small due-late">Batch not assigned</div>{% endif %}</td><td class="num">{{ l.qty|qty }}</td><td class="num">{{ l.unit_price|money }}</td><td class="num">{{ l.line_total|money }}</td><td class="num">{{ l.unit_cost|money }}</td><td class="num">{{ l.cost|money }}</td></tr>{% endfor %}</tbody>
     <tfoot>
       <tr><td colspan="4">Sub total</td><td class="num">{{ so.subtotal|money }}</td><td></td><td class="num">{{ so.cost|money }}</td></tr>
       <tr><td colspan="4">Tax</td><td class="num">{{ so.tax|money }}</td><td colspan="2"></td></tr>

@@ -448,6 +448,11 @@ class Reports:
             "required_date": parse_date(i.get("RequiredDate")),
             "reference": i.get("CustomerRef"), "comments": i.get("Comments"),
             "warehouse": _warehouse_code(i.get("Warehouse")),
+            # Where it's delivered, as Unleashed's sales order holds it (for the packing slip).
+            "delivery": {"name": i.get("DeliveryName"), "street": i.get("DeliveryStreetAddress"),
+                         "street2": i.get("DeliveryStreetAddress2"), "suburb": i.get("DeliverySuburb"),
+                         "city": i.get("DeliveryCity"), "region": i.get("DeliveryRegion"),
+                         "postcode": i.get("DeliveryPostCode"), "country": i.get("DeliveryCountry")},
             "customer_code": customer.get("CustomerCode"),
             "customer_name": customer.get("CustomerName"),
             "subtotal": subtotal, "tax": _first(i.get("BCTaxTotal"), i.get("TaxTotal")),

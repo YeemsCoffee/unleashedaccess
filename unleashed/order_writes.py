@@ -352,6 +352,43 @@ def _change_lines(client, path, current, wanted, rate, taxable, sales):
         client.delete(f"{path}/Lines/{line_guid}")
 
 
+def set_sales_batches(client, guid, batches, current=None):
+    """Put the batches on an open sales order's lines, without completing it: `batches` {line
+    guid: [{"number", "qty"}]}, each line's adding up to its quantity. Read back: an OrderError
+    when Unleashed didn't keep them as given. Returns the order as Unleashed holds it."""
+    current = current or _get(client, "SalesOrders", guid)
+    if current is None:
+        raise OrderError("That sales order isn't in Unleashed any more.")
+    number = current.get("OrderNumber")
+    if _status(current) not in OPEN_SALES:
+        raise OrderError(f"{number} is {_status(current).lower()}, so its batches can't be changed.")
+    lines = {l.get("Guid"): l for l in current.get("SalesOrderLines") or []}
+    for line_guid, chosen in (batches or {}).items():
+        line = lines.get(line_guid)
+        if line is None:
+            raise OrderError(f"A line of {number} changed in Unleashed since this page was opened. Reload it.")
+        code = (line.get("Product") or {}).get("ProductCode")
+        if abs(sum(b["qty"] for b in chosen) - (line.get("OrderQuantity") or 0)) > TOLERANCE:
+            raise OrderError(f"The batches for {code} add up to {sum(b['qty'] for b in chosen):g}, "
+                             f"not the {line.get('OrderQuantity'):g} on the order.")
+    for line_guid, chosen in (batches or {}).items():
+        line = lines[line_guid]
+        client.put(f"SalesOrders/{guid}/Lines/{line_guid}", {
+            "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
+            "DiscountRate": line.get("DiscountRate") or 0, "Comments": line.get("Comments"),
+            "BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]})
+    ready = _get(client, "SalesOrders", guid) or {}
+    if batches:
+        for l in ready.get("SalesOrderLines") or []:
+            chosen = batches.get(l.get("Guid"))
+            if chosen and "BatchNumbers" in l and sorted(
+                    (b.get("Number"), round(float(b.get("Quantity") or 0), 3)) for b in l.get("BatchNumbers") or []) != \
+                    sorted((b["number"], round(b["qty"], 3)) for b in chosen):
+                raise OrderError(f"Unleashed didn't keep the batches for {(l.get('Product') or {}).get('ProductCode')} "
+                                 f"on {number}. Check them and try again.")
+    return ready
+
+
 def complete_sales_order(client, guid, batches=None):
     """Complete an open sales order, so its stock goes out. `batches`: {line guid: [{"number",
     "qty"}]} for batch-tracked products, set on the lines first and read back. Returns the
@@ -364,28 +401,11 @@ def complete_sales_order(client, guid, batches=None):
         return current
     if _status(current) not in OPEN_SALES:
         raise OrderError(f"{number} is {_status(current).lower()}, so it can't be completed.")
-    lines = {l.get("Guid"): l for l in current.get("SalesOrderLines") or []}
-    for line_guid, chosen in (batches or {}).items():
-        line = lines.get(line_guid)
-        if line is None:
-            raise OrderError(f"A line of {number} changed in Unleashed since this page was opened. Reload it.")
-        code = (line.get("Product") or {}).get("ProductCode")
-        if abs(sum(b["qty"] for b in chosen) - (line.get("OrderQuantity") or 0)) > TOLERANCE:
-            raise OrderError(f"The batches for {code} add up to {sum(b['qty'] for b in chosen):g}, "
-                             f"not the {line.get('OrderQuantity'):g} on the order.")
-        client.put(f"SalesOrders/{guid}/Lines/{line_guid}", {
-            "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
-            "DiscountRate": line.get("DiscountRate") or 0, "Comments": line.get("Comments"),
-            "BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]})
     if batches:
-        ready = _get(client, "SalesOrders", guid) or {}
-        for l in ready.get("SalesOrderLines") or []:
-            chosen = (batches or {}).get(l.get("Guid"))
-            if chosen and "BatchNumbers" in l and sorted(
-                    (b.get("Number"), round(float(b.get("Quantity") or 0), 3)) for b in l.get("BatchNumbers") or []) != \
-                    sorted((b["number"], round(b["qty"], 3)) for b in chosen):
-                raise OrderError(f"Unleashed didn't keep the batches for {(l.get('Product') or {}).get('ProductCode')} "
-                                 f"on {number}, so it wasn't completed. Check them and try again.")
+        try:
+            set_sales_batches(client, guid, batches, current)
+        except OrderError as e:
+            raise OrderError(f"{e} It wasn't completed.") from None
     client.post(f"SalesOrders/{guid}/Complete", {})
     done = _get(client, "SalesOrders", guid) or {}
     if _status(done) != "Completed":

@@ -625,6 +625,66 @@ class OrderPageTests(unittest.TestCase):
         number = res.headers["Location"].rsplit("/", 1)[1]
         return number, next(p for p in self.ds.purchase_orders if p["OrderNumber"] == number)
 
+    def test_batches_are_assigned_before_packing_and_printed_on_the_packing_slip(self):
+        res = self._post("/sales/new", customer="WHSL-01", warehouse="GDN", order_date=TODAY.isoformat(), reference="PO 88",
+                         comments="Back door", line_guid=["", ""], product=["CRM-HVY-HG", "SYR-VAN-750"], qty=["5", "2"],
+                         price=["28", "26"])
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        cream = next(l for l in self.reports.sales_order(number)["lines"] if l["product_code"] == "CRM-HVY-HG")
+        page = self.c.get(f"/sales/{number}").get_data(as_text=True)
+        for text in ("Assign batches…", "Batch not assigned", "Print packing slip", "assign them before packing"):
+            self.assertIn(text, page)
+        self.assertEqual(page.count("Batch not assigned"), 1)  # the cream; the syrup isn't tracked by batch
+        slip = self.c.get(f"/sales/{number}/slip").get_data(as_text=True)
+        self.assertIn("Batch not assigned", slip)
+
+        # Assigned: first expiring first to begin with; they have to add up to the line.
+        form = self.c.get(f"/sales/{number}/batches").get_data(as_text=True)
+        self.assertIn("Assign batches: sales order", form)
+        self.assertIn('value="CRM-HVY-HG-A"', form)
+        self.assertNotIn("Batches of SYR-VAN-750", form)
+        bad = self.c.post(f"/sales/{number}/batches", data={f"batch-{cream['guid']}": "CRM-HVY-HG-A",
+                                                             f"batch-qty-{cream['guid']}": "4"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("add up to 4, not the 5", bad.get_data(as_text=True))
+        self.assertIn("Choose the batches of CRM-HVY-HG", self.c.post(f"/sales/{number}/batches", data={
+            f"batch-{cream['guid']}": "", f"batch-qty-{cream['guid']}": ""}).get_data(as_text=True))
+        self._post(f"/sales/{number}/batches", **{f"batch-{cream['guid']}": ["CRM-HVY-HG-A", "CRM-HVY-HG-B"],
+                                                  f"batch-qty-{cream['guid']}": ["3", "2"]})
+        # On the order in Unleashed, and nothing has left stock.
+        held = next(o for o in self.ds.sales_orders if o["OrderNumber"] == number)
+        line = next(l for l in held["Lines"] if l["ProductCode"] == "CRM-HVY-HG")
+        self.assertEqual([(b["Number"], b["Quantity"]) for b in line["BatchNumbers"]], [("CRM-HVY-HG-A", 3), ("CRM-HVY-HG-B", 2)])
+        self.assertEqual(held["OrderStatus"], "Parked")
+        self.assertEqual(next(b for b in self.ds.batches if b["Number"] == "CRM-HVY-HG-A")["Quantity"],
+                         next(b for b in self.ds.batches if b["Number"] == "CRM-HVY-HG-A")["OriginalQty"])
+        page = self.c.get(f"/sales/{number}").get_data(as_text=True)
+        self.assertNotIn("Batch not assigned", page)
+        self.assertIn("Change batches…", page)
+        self.assertIn("CRM-HVY-HG-A (3), CRM-HVY-HG-B (2)", page)
+
+        # The packing slip: what to pick, with its batches and their expiry, and no prices.
+        slip = self.c.get(f"/sales/{number}/slip")
+        self.assertEqual(slip.status_code, 200)
+        slip = slip.get_data(as_text=True)
+        for text in ("PACKING SLIP", number, "Mock Wholesale Cafe", "PO 88", "Back door", "Heavy Cream 1/2 gal", "CRM-HVY-HG-A",
+                     "× 3", "CRM-HVY-HG-B", "exp ", "Vanilla Syrup 750 ml", "window.print()", "Packed by", "@media print"):
+            self.assertIn(text, slip)
+        self.assertNotIn("Batch not assigned", slip)
+        self.assertNotIn("$", slip)
+        # Completing starts from the batches on the order.
+        complete = self.c.get(f"/sales/{number}/complete").get_data(as_text=True)
+        self.assertIn("The batches assigned on the order", complete)
+        self.assertLess(complete.index('value="CRM-HVY-HG-A"'), complete.index('value="CRM-HVY-HG-B"'))
+        self._post(f"/sales/{number}/complete", **{f"batch-{cream['guid']}": ["CRM-HVY-HG-A", "CRM-HVY-HG-B"],
+                                                   f"batch-qty-{cream['guid']}": ["3", "2"]})
+        self.assertEqual(self.reports.sales_order(number)["status"], "Completed")
+        # A completed order's batches can't be changed, and its slip can still be printed.
+        self.assertIn("so its batches can&#39;t be changed", self.c.get(f"/sales/{number}/batches", follow_redirects=True)
+                      .get_data(as_text=True))
+        self.assertEqual(self.c.get(f"/sales/{number}/slip").status_code, 200)
+        self.assertEqual(self.c.get("/sales/SO-NOPE/slip").status_code, 404)
+
     def test_a_purchase_order_is_in_the_products_purchasing_unit(self):
         """Oat milk is stocked by the carton and bought by the case of 12."""
         form = self.c.get("/purchases/new").get_data(as_text=True)

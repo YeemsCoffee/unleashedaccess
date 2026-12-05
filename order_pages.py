@@ -13,7 +13,7 @@ from dashboard import (_ext, _person, _sync_soon, _write_problem, bp, current_us
 from unleashed.client import UnleashedError, parse_date
 from unleashed.order_writes import (OPEN_PURCHASES, OPEN_SALES, RECEIVED_PURCHASES, OrderError, complete_credit,
                                     purchasable_units, purchase_unit, same_unit,
-                                    complete_purchase_order, complete_sales_order, complete_supplier_return,
+                                    complete_purchase_order, complete_sales_order, complete_supplier_return, set_sales_batches,
                                     create_credit, create_purchase_order, create_sales_order,
                                     create_supplier_return, delete_credit, delete_purchase_order, delete_sales_order,
                                     delete_supplier_return, receive_purchase_order, update_purchase_order,
@@ -312,15 +312,10 @@ def sales_order_edit(number):
     return redirect(back)
 
 
-@bp.route("/sales/<number>/complete", methods=["GET", "POST"])
-def sales_order_complete(number):
-    so = _open_sales_order(number)
-    back = url_for("dash.sales_detail", number=number)
-    if so["status"] not in OPEN_SALES:
-        flash(f"{number} is {so['status'].lower()}, so it can't be completed.", "warn")
-        return redirect(back)
-    r = reports()
-    client = _ext()["client"]
+def _sales_batches(so):
+    """(the order's batch-tracked lines, {line guid: the batches of its product in stock in the
+    order's warehouse, first expiring first: [{"number", "qty", "expiry"}]})."""
+    r, client = reports(), _ext()["client"]
     tracked = [l for l in so["lines"] if r.batch_tracked(l["product_code"])]
     available = {}
     for l in tracked:
@@ -333,21 +328,72 @@ def sales_order_complete(number):
             ({"number": b.get("Number") or b.get("BatchNumber"), "qty": float(b.get("Quantity") or 0),
               "expiry": parse_date(b.get("ExpiryDate"))} for b in batches if float(b.get("Quantity") or 0) > 0),
             key=lambda b: (b["expiry"] or dt.date.max, b["number"] or ""))
+    return tracked, available
+
+
+def _first_expiring(tracked, available):
+    """{line guid: [{"number", "qty"}]}: the batches already on each line when they add up to its
+    quantity, else the first expiring of what's in stock."""
+    chosen = {}
+    for l in tracked:
+        kept = [{"number": b["number"], "qty": float(b["qty"] or 0)} for b in l.get("batches") or [] if b.get("number")]
+        if kept and abs(sum(b["qty"] for b in kept) - (l["qty"] or 0)) < 1e-6:
+            chosen[l["guid"]] = kept
+            continue
+        need, picks = l["qty"], []
+        for b in available[l["guid"]]:
+            if need <= 1e-9:
+                break
+            take = min(need, b["qty"])
+            picks.append({"number": b["number"], "qty": take})
+            need -= take
+        chosen[l["guid"]] = picks or [{"number": "", "qty": l["qty"]}]
+    return chosen
+
+
+def _batches_from_form(tracked, form):
+    """({line guid: [{"number", "qty"}]} as typed, the first problem in words or None)."""
+    chosen = {}
+    for l in tracked:
+        picks = [{"number": n.strip(), "qty": _number(q) or 0}
+                 for n, q in zip_longest(form.getlist(f"batch-{l['guid']}"), form.getlist(f"batch-qty-{l['guid']}"),
+                                         fillvalue="")
+                 if (n or "").strip() or (q or "").strip()]
+        chosen[l["guid"]] = picks
+        if not picks or any(not p["number"] or p["qty"] <= 0 for p in picks):
+            return chosen, f"Choose the batches of {l['product_code']} that go out, with how many of each."
+    return chosen, None
+
+
+def batch_state(so):
+    """For an order's page and its packing slip: {line guid: "assigned" (its batches add up to its
+    quantity), "part" (some, not all), or None (none on it)}, for every line with batches on it."""
+    state = {}
+    for l in so["lines"]:
+        given = sum(float(b.get("qty") or 0) for b in l.get("batches") or [])
+        if given:
+            state[l["guid"]] = "assigned" if abs(given - (l["qty"] or 0)) < 1e-6 else "part"
+    return state
+
+
+@bp.route("/sales/<number>/batches", methods=["GET", "POST"])
+def sales_order_batches(number):
+    """Assign the batches of an open order's batch-tracked products, before it's packed: they're
+    put on the order in Unleashed, printed on the packing slip, and used when it's completed."""
+    so = _open_sales_order(number)
+    back = url_for("dash.sales_detail", number=number)
+    if so["status"] not in OPEN_SALES:
+        flash(f"{number} is {so['status'].lower()}, so its batches can't be changed.", "warn")
+        return redirect(back)
+    tracked, available = _sales_batches(so)
+    if not tracked:
+        flash(f"Nothing on {number} is tracked by batch.", "ok")
+        return redirect(back)
 
     def page(error=None, chosen=None):
-        if chosen is None:  # first expiring first
-            chosen = {}
-            for l in tracked:
-                need, picks = l["qty"], []
-                for b in available[l["guid"]]:
-                    if need <= 1e-9:
-                        break
-                    take = min(need, b["qty"])
-                    picks.append({"number": b["number"], "qty": take})
-                    need -= take
-                chosen[l["guid"]] = picks or [{"number": "", "qty": l["qty"]}]
-        html = render_template("dash/sales_complete.html", so=so, tracked=tracked, available=available,
-                               chosen=chosen, error=error, write_problem=_write_problem())
+        html = render_template("dash/sales_complete.html", so=so, tracked=tracked, available=available, assign=True,
+                               chosen=_first_expiring(tracked, available) if chosen is None else chosen,
+                               error=error, write_problem=_write_problem())
         return (html, 400) if error else html
 
     if request.method == "GET":
@@ -355,15 +401,43 @@ def sales_order_complete(number):
     blocked = _blocked(back)
     if blocked:
         return blocked
-    chosen = {}
-    for l in tracked:
-        picks = [{"number": n.strip(), "qty": _number(q) or 0}
-                 for n, q in zip_longest(request.form.getlist(f"batch-{l['guid']}"),
-                                         request.form.getlist(f"batch-qty-{l['guid']}"), fillvalue="")
-                 if (n or "").strip() or (q or "").strip()]
-        chosen[l["guid"]] = picks
-        if not picks or any(not p["number"] or p["qty"] <= 0 for p in picks):
-            return page(f"Choose the batches of {l['product_code']} that go out, with how many of each.", chosen)
+    chosen, problem = _batches_from_form(tracked, request.form)
+    if problem:
+        return page(problem, chosen)
+    try:
+        changed = set_sales_batches(_ext()["client"], so["guid"], chosen)
+    except (OrderError, UnleashedError) as e:
+        _saved("SalesOrders", _live("SalesOrders", so["guid"]))
+        return page(_failed(e), chosen)
+    _saved("SalesOrders", changed)
+    _done("Assigned batches on", number)
+    return redirect(back)
+
+
+@bp.route("/sales/<number>/complete", methods=["GET", "POST"])
+def sales_order_complete(number):
+    so = _open_sales_order(number)
+    back = url_for("dash.sales_detail", number=number)
+    if so["status"] not in OPEN_SALES:
+        flash(f"{number} is {so['status'].lower()}, so it can't be completed.", "warn")
+        return redirect(back)
+    tracked, available = _sales_batches(so)
+    client = _ext()["client"]
+
+    def page(error=None, chosen=None):
+        html = render_template("dash/sales_complete.html", so=so, tracked=tracked, available=available, assign=False,
+                               chosen=_first_expiring(tracked, available) if chosen is None else chosen,
+                               error=error, write_problem=_write_problem())
+        return (html, 400) if error else html
+
+    if request.method == "GET":
+        return page()
+    blocked = _blocked(back)
+    if blocked:
+        return blocked
+    chosen, problem = _batches_from_form(tracked, request.form)
+    if problem:
+        return page(problem, chosen)
     try:
         done = complete_sales_order(client, so["guid"], chosen or None)
     except (OrderError, UnleashedError) as e:
@@ -373,6 +447,36 @@ def sales_order_complete(number):
     _done("Completed", number)
     _sync_soon()  # the stock moved: fetch it
     return redirect(back)
+
+
+@bp.get("/sales/<number>/slip")
+def sales_order_slip(number):
+    """The packing slip: what to pick and pack for an order, with its batches, to print. No prices."""
+    so = _open_sales_order(number)
+    r = reports()
+    lines, available = _sales_batches(so)
+    tracked = {l["guid"] for l in lines}
+    units = {p.get("ProductCode"): ((p.get("UnitOfMeasure") or {}).get("Name") or "") for p in r.products()}
+    expiry = {(l["product_code"], b["number"]): b["expiry"] for l in lines for b in available[l["guid"]]}
+    customer = next((c for c in r.customers() if c.get("CustomerCode") == so["customer_code"]), {}) or {}
+    names = {w.get("WarehouseCode"): w.get("WarehouseName") or w.get("WarehouseCode") for w in r.warehouses()}
+    return render_template("dash/sales_slip.html", so=so, tracked=tracked, units=units, expiry=expiry,
+                           state=batch_state(so), address=_delivery_address(so, customer),
+                           warehouse=names.get(so["warehouse"], so["warehouse"]),
+                           company=current_app.config.get("COMPANY_NAME") or "Yeems Coffee", printed=r.today)
+
+
+def _delivery_address(so, customer):
+    """The lines of where the order goes: the order's own delivery address, else the customer's."""
+    raw = so.get("delivery") or {}
+    if not any(raw.values()):
+        found = next((a for a in customer.get("Addresses") or [] if (a.get("AddressType") or "").lower() in ("shipping", "delivery")),
+                     None) or next(iter(customer.get("Addresses") or []), None) or {}
+        raw = {"name": found.get("AddressName"), "street": found.get("StreetAddress"), "street2": found.get("StreetAddress2"),
+               "suburb": found.get("Suburb"), "city": found.get("City"), "region": found.get("Region"),
+               "postcode": found.get("PostalCode"), "country": found.get("Country")}
+    place = " ".join(x for x in (raw.get("city"), raw.get("region"), raw.get("postcode")) if x)
+    return [x for x in (raw.get("name"), raw.get("street"), raw.get("street2"), raw.get("suburb"), place) if x]
 
 
 @bp.post("/sales/<number>/delete")

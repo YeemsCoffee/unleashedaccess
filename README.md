@@ -426,6 +426,24 @@ minimum and maximum stock levels in Unleashed, as on Stock on hand).
   months, biggest change first; pick a product for every order of it in the last 12 months, with
   the change at each. Both have a CSV.
 
+## Sales orders: batches and the packing slip
+
+On an open sales order (Warehouse → Sales → the order):
+
+- **Assign batches…** (shown when something on it is tracked by batch): choose the batches to pick
+  for each such product, with how many of each; they start as the first expiring of what's in
+  stock in the order's warehouse. They have to add up to the line's quantity. They're saved on the
+  order in Unleashed (nothing leaves stock yet) and read back. Until they are, the order says
+  *Batch not assigned* against the product. **Change batches…** changes them while it's open.
+- **Print packing slip** opens the slip in a new tab, with a **Print** button: the order number,
+  customer and where it goes (the order's delivery address in Unleashed, else the customer's),
+  the dates, their reference and the order's note, then each product with a box to tick, its code,
+  quantity and unit, and the batches to pick with their expiry (or *Batch not assigned* in red),
+  and lines for who packed, checked and received it. No prices. It prints on one clean page
+  (the browser's own header and buttons left off); a completed order's slip can still be printed.
+- **Complete…** starts from the batches assigned on the order, so they don't have to be entered
+  twice.
+
 ## Store ordering
 
 Warehouse → **Store orders**: stores ask the warehouse for stock, and the warehouse turns the

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Packing slip {{ so.number }}</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f2efe6; color: #1d1d1b; font: 14px/1.4 Arial, Helvetica, sans-serif; }
+    .bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+           max-width: 820px; margin: 16px auto 0; padding: 0 16px; }
+    .bar a { color: #2b4628; }
+    .bar button { font: inherit; font-weight: 600; padding: 9px 18px; border-radius: 8px; border: 0; background: #2b4628;
+                  color: #fff; cursor: pointer; }
+    .sheet { background: #fff; max-width: 820px; margin: 12px auto 24px; padding: 32px 36px; border-radius: 6px;
+             box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+    h1 { font-size: 22px; margin: 0; letter-spacing: .02em; }
+    .head { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; border-bottom: 2px solid #1d1d1b;
+            padding-bottom: 12px; margin-bottom: 14px; }
+    .number { font-size: 20px; font-weight: 700; text-align: right; }
+    .muted { color: #555; }
+    .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 20px; margin: 0 0 14px; }
+    .facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #555; }
+    .facts dd { margin: 2px 0 0; font-weight: 600; }
+    .note { border: 1px solid #1d1d1b; padding: 8px 10px; margin: 0 0 14px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1.5px solid #1d1d1b;
+         padding: 6px 6px; }
+    td { border-bottom: 1px solid #c9c6bd; padding: 8px 6px; vertical-align: top; }
+    .num { text-align: right; white-space: nowrap; }
+    .qty { font-size: 16px; font-weight: 700; }
+    .box { width: 18px; height: 18px; border: 1.5px solid #1d1d1b; display: inline-block; }
+    .code { font-family: "Courier New", monospace; font-size: 12px; color: #444; }
+    .batch { font-family: "Courier New", monospace; font-weight: 700; }
+    .warn { color: #a3261b; font-weight: 700; }
+    .sign { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 34px; }
+    .sign div { border-top: 1px solid #1d1d1b; padding-top: 4px; font-size: 12px; color: #555; }
+    .foot { margin-top: 18px; font-size: 11px; color: #777; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    @media (max-width: 600px) { .sheet { padding: 20px 16px; } .sign { grid-template-columns: 1fr; } }
+    @media print {
+      @page { margin: 12mm; }
+      body { background: #fff; }
+      .bar { display: none; }
+      .sheet { box-shadow: none; margin: 0; padding: 0; max-width: none; border-radius: 0; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<div class="bar">
+  <a href="{{ url_for('dash.sales_detail', number=so.number) }}">← Back to {{ so.number }}</a>
+  <button type="button" onclick="window.print()">Print</button>
+</div>
+<main class="sheet">
+  <div class="head">
+    <div><h1>PACKING SLIP</h1><div class="muted">{{ company }}{% if warehouse %} · from {{ warehouse }}{% endif %}</div></div>
+    <div class="number">{{ so.number }}<div class="muted" style="font-size:13px;font-weight:400">{{ so.status }}</div></div>
+  </div>
+  <dl class="facts">
+    <div><dt>Deliver to</dt><dd>{{ so.customer_name }}{% for line in address %}<br><span style="font-weight:400">{{ line }}</span>{% endfor %}</dd></div>
+    <div><dt>Order date</dt><dd>{{ so.order_date|d }}</dd></div>
+    <div><dt>Required by</dt><dd>{{ so.required_date|d if so.required_date else '—' }}</dd></div>
+    {% if so.reference %}<div><dt>Their reference</dt><dd>{{ so.reference }}</dd></div>{% endif %}
+  </dl>
+  {% if so.comments %}<p class="note"><strong>Note:</strong> {{ so.comments }}</p>{% endif %}
+  <table>
+    <thead><tr><th style="width:34px">Packed</th><th>Product</th><th class="num">Quantity</th><th>Batch</th></tr></thead>
+    <tbody>
+    {% for l in so.lines %}
+    <tr>
+      <td><span class="box"></span></td>
+      <td><strong>{{ l.description or l.product_code }}</strong><div class="code">{{ l.product_code }}</div></td>
+      <td class="num"><span class="qty">{{ l.qty|qty }}</span>{% if units.get(l.product_code) %} {{ units[l.product_code] }}{% endif %}</td>
+      <td>{% for b in l.batches %}<div><span class="batch">{{ b.number }}</span> × {{ b.qty|qty }}{% set e = expiry.get((l.product_code, b.number)) %}{% if e %}
+        <span class="muted">· exp {{ e|d }}</span>{% endif %}</div>{% endfor %}
+        {% if l.guid in tracked %}{% if not l.batches %}<span class="warn">Batch not assigned</span>
+        {% elif state.get(l.guid) == 'part' %}<span class="warn">Batches don't cover all {{ l.qty|qty }}</span>{% endif %}
+        {% elif not l.batches %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><td></td><td><strong>{{ so.lines|length }} line{{ 's' if so.lines|length != 1 }}</strong></td>
+      <td></td><td></td></tr></tfoot>
+  </table>
+  <div class="sign"><div>Packed by</div><div>Checked by</div><div>Received by</div></div>
+  <div class="foot"><span>{{ so.number }} · {{ so.customer_name }}</span><span>Printed {{ printed|d }}</span></div>
+</main>
+</body>
+</html>

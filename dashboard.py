@@ -184,6 +184,7 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.cogs_unaccounted": "dash.cogs_page",
             "dash.sales_order_new": "dash.sales", "dash.sales_order_edit": "dash.sales",
             "dash.sales_order_complete": "dash.sales", "dash.sales_order_delete": "dash.sales",
+            "dash.sales_order_batches": "dash.sales", "dash.sales_order_slip": "dash.sales",
             "dash.purchase_order_new": "dash.purchases", "dash.purchase_order_edit": "dash.purchases",
             "dash.purchase_order_receive": "dash.purchases", "dash.purchase_order_complete": "dash.purchases",
             "dash.purchase_order_delete": "dash.purchases", "dash.purchase_order_email": "dash.purchases",
@@ -1070,10 +1071,16 @@ def sales():
 
 @bp.get("/sales/<number>")
 def sales_detail(number):
-    so = reports().sales_order(number)
+    r = reports()
+    so = r.sales_order(number)
     if so is None:
         abort(404)
-    return render_template("dash/sales_detail.html", so=so)
+    from order_pages import batch_state
+    tracked = {l["product_code"] for l in so["lines"] if r.batch_tracked(l["product_code"])}
+    state = batch_state(so)
+    needs = [l["product_code"] for l in so["lines"] if l["product_code"] in tracked and state.get(l["guid"]) != "assigned"]
+    return render_template("dash/sales_detail.html", so=so, tracked=tracked, needs_batches=needs,
+                           part={g for g, v in state.items() if v == "part"})
 
 
 @bp.get("/adjustments")
