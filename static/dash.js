@@ -935,3 +935,191 @@ function fromTemplate(id, values) {
     row.querySelector("select").focus();
   });
 })();
+
+/* A sales order's lines: a product tracked by batch shows its batches under it as soon as it's
+   picked, the first expiring of what's in stock where the order ships from filled in for the
+   quantity; they can be changed, split across batches, or added to. What's chosen goes in the
+   line's hidden "batches" field ([[number, quantity], ...]) and is saved with the order. */
+(function () {
+  "use strict";
+  var form = document.querySelector("[data-order-form]");
+  var stockData = document.getElementById("order-batch-data");
+  var productData = document.getElementById("order-product-data");
+  if (!form || !stockData || !productData) return;
+  var stock = JSON.parse(stockData.textContent), tracked = {}, byCode = {}, made = 0;
+  JSON.parse(productData.textContent).forEach(function (p) {
+    byCode[(p.code || "").toLowerCase()] = p;
+    if (p.batch) tracked[p.code] = true;
+  });
+  var body = form.querySelector("[data-lines]"), warehouse = form.querySelector("[name=warehouse]");
+  function num(v) { var x = parseFloat(v); return isNaN(x) ? 0 : x; }
+  function plain(x) { return String(Math.round(x * 10000) / 10000); }
+  function codeOf(row) {
+    var p = byCode[(row.querySelector(".line-product").value || "").trim().toLowerCase()];
+    return p ? p.code : "";
+  }
+  function here(code) {
+    var where = warehouse ? warehouse.value : "";
+    return (stock[code] || []).filter(function (b) { return !where || !b.warehouse || b.warehouse === where; });
+  }
+  function dateText(iso) {
+    if (!iso) return "";
+    var d = new Date(iso + "T00:00:00");
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+  function firstExpiring(code, qty) {
+    var need = qty, out = [];
+    here(code).forEach(function (b) {
+      if (need <= 1e-9) return;
+      var take = Math.min(need, b.qty);
+      out.push([b.number, take]);
+      need -= take;
+    });
+    return out;
+  }
+  function read(box) {
+    var rows = [];
+    box.querySelectorAll("[data-batch-row]").forEach(function (r) {
+      var n = r.querySelector("[data-batch-number]").value.trim(), q = num(r.querySelector("[data-batch-qty]").value);
+      if (n || q) rows.push([n, q]);
+    });
+    return rows;
+  }
+  function save(row) {
+    var box = row.querySelector("[data-line-batches]"), field = row.querySelector("[data-batches-value]");
+    var rows = box.hidden ? [] : read(box).filter(function (r) { return r[0] && r[1] > 0; });
+    field.value = rows.length ? JSON.stringify(rows) : "";
+    status(row);
+  }
+  function status(row) {
+    var box = row.querySelector("[data-line-batches]"), note = box.querySelector("[data-batch-note]");
+    if (!note) return;
+    var qty = num(row.querySelector("[name=qty]").value), code = codeOf(row);
+    var given = read(box).reduce(function (t, r) { return t + (r[0] ? r[1] : 0); }, 0);
+    var have = here(code).reduce(function (t, b) { return t + b.qty; }, 0);
+    note.classList.remove("due-late");
+    if (!qty) {
+      note.textContent = "Enter the quantity, and its batches are filled in.";
+    } else if (!have && !given) {
+      note.textContent = "No batches of this in stock where it ships from. Type the batch numbers if you know them.";
+      note.classList.add("due-late");
+    } else if (Math.abs(given - qty) > 1e-6) {
+      note.textContent = "The batches add up to " + plain(given) + " of the " + plain(qty) + " on the line." +
+        (given < qty && have < qty ? " Only " + plain(have) + " in stock here." : "");
+      note.classList.add("due-late");
+    } else if (over(box, code)) {
+      note.textContent = over(box, code);
+      note.classList.add("due-late");
+    } else {
+      note.textContent = "✓ The batches cover all " + plain(qty) + ".";
+    }
+  }
+  // A batch asked for more of than it has in stock where the order ships from.
+  function over(box, code) {
+    var left = {};
+    here(code).forEach(function (b) { left[b.number] = (left[b.number] || 0) + b.qty; });
+    var asked = {};
+    read(box).forEach(function (r) { if (r[0]) asked[r[0]] = (asked[r[0]] || 0) + r[1]; });
+    var name = Object.keys(asked).filter(function (n) { return n in left && asked[n] > left[n] + 1e-6; })[0];
+    return name ? "Batch " + name + " has only " + plain(left[name]) + " in stock here." : "";
+  }
+  function batchRow(box, code, number, qty) {
+    var list = box.querySelector("datalist");
+    var r = document.createElement("div");
+    r.className = "batch-pick";
+    r.setAttribute("data-batch-row", "");
+    r.innerHTML = '<input class="text-input" data-batch-number maxlength="50" placeholder="Batch" aria-label="Batch">' +
+      '<input class="qty-input" type="number" data-batch-qty min="0" step="any" inputmode="decimal" aria-label="How many from this batch">' +
+      '<button type="button" class="btn btn-quiet" data-remove-batch aria-label="Remove this batch">✕</button>';
+    var n = r.querySelector("[data-batch-number]");
+    n.setAttribute("list", list.id);
+    n.value = number || "";
+    r.querySelector("[data-batch-qty]").value = qty ? plain(qty) : "";
+    box.querySelector("[data-batch-rows]").appendChild(r);
+    return r;
+  }
+  function draw(row, rows) {
+    var box = row.querySelector("[data-line-batches]"), code = codeOf(row);
+    box.innerHTML = '<div class="batch-head">Batches</div><div data-batch-rows></div>' +
+      '<datalist id="batch-list-' + (++made) + '"></datalist>' +
+      '<div class="batch-actions"><button type="button" class="btn btn-quiet" data-add-batch>+ Another batch</button>' +
+      '<span class="small" data-batch-note></span></div>';
+    var list = box.querySelector("datalist");
+    here(code).forEach(function (b) {
+      var o = document.createElement("option");
+      o.value = b.number;
+      o.textContent = plain(b.qty) + " left" + (b.expiry ? ", expires " + dateText(b.expiry) : "");
+      list.appendChild(o);
+    });
+    (rows.length ? rows : [["", num(row.querySelector("[name=qty]").value)]]).forEach(function (r) {
+      batchRow(box, code, r[0], r[1]);
+    });
+    save(row);
+  }
+  // A line: shown only for a product tracked by batch. Filled in by itself (first expiring) until
+  // someone changes a batch; after that it's theirs, and only the note says if it doesn't add up.
+  function refresh(row, why) {
+    var box = row.querySelector("[data-line-batches]"), code = codeOf(row);
+    if (!code || !tracked[code]) {
+      box.hidden = true;
+      box.innerHTML = "";
+      save(row);
+      return;
+    }
+    var mine = box.dataset.mine === "1";
+    if (why === "product" && box.dataset.code !== code) mine = false;  // another product: start again
+    box.hidden = false;
+    box.dataset.code = code;
+    box.dataset.mine = mine ? "1" : "0";
+    if (mine && box.querySelector("[data-batch-rows]")) {
+      if (why === "warehouse") draw(row, read(box)); else status(row);
+      return;
+    }
+    draw(row, firstExpiring(code, num(row.querySelector("[name=qty]").value)));
+  }
+  body.addEventListener("change", function (e) {
+    var row = e.target.closest("[data-line]");
+    if (!row) return;
+    if (e.target.matches(".line-product")) refresh(row, "product");
+  });
+  body.addEventListener("input", function (e) {
+    var row = e.target.closest("[data-line]");
+    if (!row) return;
+    if (e.target.matches("[name=qty]")) refresh(row, "qty");
+    else if (e.target.matches(".line-product") && byCode[e.target.value.trim().toLowerCase()]) refresh(row, "product");
+    else if (e.target.closest("[data-batch-row]")) {
+      row.querySelector("[data-line-batches]").dataset.mine = "1";
+      save(row);
+    }
+  });
+  body.addEventListener("click", function (e) {
+    var row = e.target.closest("[data-line]");
+    if (!row) return;
+    var box = row.querySelector("[data-line-batches]");
+    if (e.target.closest("[data-add-batch]")) {
+      box.dataset.mine = "1";
+      batchRow(box, codeOf(row), "", "").querySelector("[data-batch-number]").focus();
+      save(row);
+    } else if (e.target.closest("[data-remove-batch]")) {
+      box.dataset.mine = "1";
+      var rows = box.querySelectorAll("[data-batch-row]");
+      var r = e.target.closest("[data-batch-row]");
+      if (rows.length > 1) r.remove(); else r.querySelectorAll("input").forEach(function (i) { i.value = ""; });
+      save(row);
+    }
+  });
+  if (warehouse) warehouse.addEventListener("change", function () {
+    body.querySelectorAll("[data-line]").forEach(function (row) { refresh(row, "warehouse"); });
+  });
+  // Lines drawn with the page: an order being changed keeps the batches it has.
+  body.querySelectorAll("[data-line]").forEach(function (row) {
+    var code = codeOf(row), box = row.querySelector("[data-line-batches]");
+    if (!code || !tracked[code]) return;
+    var kept = [];
+    try { kept = JSON.parse(row.querySelector("[data-batches-value]").value || "[]"); } catch (err) { kept = []; }
+    box.hidden = false;
+    box.dataset.code = code;
+    box.dataset.mine = kept.length ? "1" : "0";
+    draw(row, kept.length ? kept : firstExpiring(code, num(row.querySelector("[name=qty]").value)));
+  });
+})();

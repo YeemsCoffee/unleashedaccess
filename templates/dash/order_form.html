@@ -10,7 +10,9 @@
         placeholder="Type a product code or name" aria-label="Product">
       <div class="muted small line-product-name" data-product-name>{{ product_names.get(l.product_code, '') if l.product_code }}</div>
       {% if l.hint %}<div class="small to-order-hint">{{ l.hint }}</div>{% endif %}
-      {% if not sales %}<div class="small price-hint" data-price-hint hidden></div>{% endif %}</td>
+      {% if not sales %}<div class="small price-hint" data-price-hint hidden></div>{% endif %}
+      {% if sales %}<input type="hidden" name="batches" value="{{ l.batches|batch_json }}" data-batches-value>
+      <div class="line-batches" data-line-batches hidden></div>{% endif %}</td>
     <td class="num"><input class="qty-input" type="number" name="qty" value="{{ ('%g'|format(l.qty)) if l.qty else '' }}" min="0" step="any" inputmode="decimal" aria-label="Quantity"></td>
     {% if not sales %}{% set p = options_by_code.get(l.product_code) %}{% set picked = (l.unit_name or (p.unit if p else ''))|lower %}
     <td><select name="unit" class="unit-select" aria-label="Unit" data-unit data-code="{{ p.code if p else '' }}">
@@ -92,6 +94,7 @@
   <template id="order-line-template">{{ line_row({'guid': None, 'product_code': '', 'qty': None, 'unit_price': None}, product_options) }}</template>
   <datalist id="order-products">{% for p in product_options %}<option value="{{ p.code }}">{{ p.code }} · {{ p.name }}</option>{% endfor %}</datalist>
   <script type="application/json" id="order-product-data">{{ product_options|tojson }}</script>
+  {% if sales %}<script type="application/json" id="order-batch-data">{{ (batch_stock or {})|tojson }}</script>{% endif %}
   <div><button type="button" class="btn" data-add-line>+ Add a product</button></div>
   <p class="muted small">Picking a product fills in its {{ 'default sell' if sales else 'default purchase' }} price from Unleashed; change it if
     this order's is different.{% if not sales %} Each line's <strong>Unit</strong> starts as the one Unleashed says the product is

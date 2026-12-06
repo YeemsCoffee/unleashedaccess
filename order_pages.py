@@ -2,6 +2,7 @@
 Unleashed (unleashed/order_writes.py). Anyone who can open Sales (or Purchases) can use them;
 Unleashed records the change as the API user, and Core says who did it in its message."""
 import datetime as dt
+import json
 import math
 import re
 from email.utils import parseaddr
@@ -45,16 +46,22 @@ def _lines_from_form(form, codes=None):
     {lowercase code: code} to match typed product codes to; a line given something else keeps it,
     for the page to say so."""
     lines = []
-    # A purchase order's lines each have a unit too (blank: the product's purchasing unit).
-    units = form.getlist("unit") or [""] * len(form.getlist("product"))
-    for guid, code, qty, price, unit in zip_longest(form.getlist("line_guid"), form.getlist("product"),
-                                                    form.getlist("qty"), form.getlist("price"), units, fillvalue=""):
+    # A purchase order's lines each have a unit too (blank: the product's purchasing unit); a
+    # sales order's, the batches chosen for it (blank: none).
+    count = len(form.getlist("product"))
+    units = form.getlist("unit") or [""] * count
+    batches = form.getlist("batches") or [""] * count
+    for guid, code, qty, price, unit, chosen in zip_longest(form.getlist("line_guid"), form.getlist("product"),
+                                                            form.getlist("qty"), form.getlist("price"), units, batches,
+                                                            fillvalue=""):
         if not (code or "").strip() and not (qty or "").strip():
             continue
         code = (code or "").strip()
         code = (codes or {}).get(code.lower(), code)
+        picked = _batches_typed(chosen)
         lines.append({"guid": guid or None, "product_code": code, "qty": _number(qty) or 0,
-                      "unit_price": _number(price), **({"unit_name": unit.strip()} if (unit or "").strip() else {})})
+                      "unit_price": _number(price), **({"unit_name": unit.strip()} if (unit or "").strip() else {}),
+                      **({"batches": picked} if picked else {})})
     for guid, code, amount, note in zip_longest(form.getlist("charge_guid"), form.getlist("charge"),
                                                 form.getlist("charge_amount"), form.getlist("charge_note"), fillvalue=""):
         if not (code or "").strip() or _number(amount) is None:
@@ -62,6 +69,108 @@ def _lines_from_form(form, codes=None):
         lines.append({"guid": guid or None, "product_code": code.strip(), "qty": 1, "unit_price": _number(amount),
                       "comments": (note or "").strip()[:1024] or None, "charge": True})
     return lines
+
+
+def _batches_typed(raw):
+    """A sales order line's batches as the form sends them (JSON: [[number, quantity], ...]):
+    [{"number", "qty"}], rows without a number or a quantity left out."""
+    try:
+        given = json.loads(raw) if (raw or "").strip() else []
+    except ValueError:
+        return []
+    out = []
+    for item in given if isinstance(given, list) else []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            number, qty = str(item[0] or "").strip()[:50], _number(str(item[1]))
+            if number and qty and qty > 0:
+                out.append({"number": number, "qty": qty})
+    return out[:20]
+
+
+@bp.app_template_filter("batch_json")
+def batch_json(batches):
+    """A sales order line's batches as its form field holds them: [[number, quantity], ...], or ""."""
+    rows = [[b["number"], b["qty"]] for b in batches or [] if b.get("number")]
+    return json.dumps(rows) if rows else ""
+
+
+def _batch_problem(lines, choices):
+    """Why the batches typed on a sales order's lines can't be saved, or None."""
+    tracked = {o["code"] for o in choices["product_options"] if o.get("batch")}
+    for l in lines:
+        if not l.get("batches"):
+            continue
+        if l["product_code"] not in tracked:
+            return f"{l['product_code']} isn't tracked by batch in Unleashed, so it has no batches to choose."
+        given = sum(b["qty"] for b in l["batches"])
+        if abs(given - (l["qty"] or 0)) > 1e-6:
+            return (f"The batches for {l['product_code']} add up to {given:g}, not the {l['qty']:g} on the line. "
+                    "Change a batch's quantity or the line's, so they match.")
+    return None
+
+
+def _batches_onto(made, lines, kept_guids=None):
+    """{Unleashed line guid: [{"number", "qty"}]} for the `lines` given batches, on the order as
+    Unleashed holds it (`made`): a line kept (with its guid) by its guid, a new one by the next
+    of Unleashed's lines with its product, in order."""
+    theirs = sorted(made.get("SalesOrderLines") or [], key=lambda l: l.get("LineNumber") or 0)
+    taken = {l["guid"] for l in lines if l.get("guid")}
+    spare = [l for l in theirs if l.get("Guid") not in taken]
+    wanted = {}
+    for l in lines:
+        guid = l.get("guid")
+        if not guid:
+            match = next((t for t in spare if (t.get("Product") or {}).get("ProductCode") == l["product_code"]), None)
+            if match is None:
+                continue
+            spare.remove(match)
+            guid = match.get("Guid")
+        if l.get("batches"):
+            wanted[guid] = l["batches"]
+    return wanted
+
+
+def _save_batches(made, lines, number):
+    """Put the lines' batches on the order just made or changed; a flash, not an error, when
+    Unleashed doesn't keep them (the order itself is saved). Returns the order as it is now."""
+    wanted = _batches_onto(made, lines)
+    if not wanted:
+        return made
+    try:
+        return set_sales_batches(_ext()["client"], made.get("Guid"), wanted)
+    except (OrderError, UnleashedError) as e:
+        flash(f"{number} is saved, but its batches weren't: {_failed(e)} Choose them again with Assign batches.", "warn")
+        return _live("SalesOrders", made.get("Guid")) or made
+
+
+def _batch_stock(choices):
+    """{product code: [{"number", "qty", "expiry", "warehouse"}]}: the batches in stock of the
+    products tracked by batch, first expiring first, for a sales order form to choose from."""
+    tracked = {o["code"] for o in choices["product_options"] if o.get("batch")}
+    client = _ext()["client"]
+    if not tracked or client is None:
+        return {}
+    try:
+        found = client.get_all("BatchNumbers", {})
+    except UnleashedError:
+        return {}
+    stock = {}
+    for b in found:
+        code = b.get("ProductCode") or (b.get("Product") or {}).get("ProductCode")
+        qty = float(b.get("Quantity") or 0)
+        if code in tracked and qty > 0:
+            expiry = parse_date(b.get("ExpiryDate"))
+            stock.setdefault(code, []).append({"number": b.get("Number") or b.get("BatchNumber"), "qty": qty,
+                                               "expiry": expiry.isoformat() if expiry else None,
+                                               "warehouse": b.get("WarehouseCode") or _warehouse_of(b)})
+    for rows in stock.values():
+        rows.sort(key=lambda b: (b["expiry"] or "9999", b["number"] or ""))
+    return stock
+
+
+def _warehouse_of(batch):
+    w = batch.get("Warehouse")
+    return (w.get("WarehouseCode") if isinstance(w, dict) else w) or None
 
 
 def _unknown_products(lines, choices):
@@ -145,7 +254,7 @@ def _choices(kind):
         base = (p.get("UnitOfMeasure") or {}).get("Name")
         if kind != "purchases":
             return {"code": p.get("ProductCode"), "name": p.get("ProductDescription") or "", "price": p.get(price),
-                    "unit": base}
+                    "unit": base, "batch": bool(p.get("IsBatchTracked"))}
         # Every unit it can be bought in; the one Unleashed says it's bought in comes chosen.
         units = [unit_choice(p, u) for u in purchasable_units(p)] or [{"name": base, "price": p.get(price), "per": 1,
                                                                         "stock": True}]
@@ -224,7 +333,9 @@ def _sales_form(found=None, form=None, error=None):
                   "required_date": found["required_date"].isoformat() if found.get("required_date") else "",
                   "reference": found.get("reference") or "", "comments": found.get("comments") or ""}
         lines = [{"guid": l["guid"], "product_code": l["product_code"], "qty": l["qty"],
-                  "unit_price": l["unit_price"]} for l in found["lines"]]
+                  "unit_price": l["unit_price"], "batches": [{"number": b["number"], "qty": float(b["qty"] or 0)}
+                                                              for b in l.get("batches") or [] if b.get("number")]}
+                 for l in found["lines"]]
     else:
         values = {"customer": request.args.get("customer", ""), "warehouse": choices["default_warehouse"],
                   "order_date": reports().today.isoformat(), "required_date": "", "reference": "", "comments": ""}
@@ -242,7 +353,7 @@ def _sales_form(found=None, form=None, error=None):
                            parties=[(c.get("CustomerCode"), c.get("CustomerName") or c.get("CustomerCode"))
                                     for c in customers if not c.get("Obsolete")],
                            stores=stores, error=error, write_problem=_write_problem(),
-                           forecast_note=forecast_note, **choices)
+                           forecast_note=forecast_note, batch_stock=_batch_stock(choices), **choices)
     return (html, 400) if error else html
 
 
@@ -264,14 +375,19 @@ def sales_order_new():
     order = _sales_order_from(request.form)
     if not order["customer"]:
         return _sales_form(form=request.form, error="Choose the customer.")
-    unknown = _unknown_products(order["lines"], _choices("sales"))
+    choices = _choices("sales")
+    unknown = _unknown_products(order["lines"], choices)
     if unknown:
         return _sales_form(form=request.form, error=f"{', '.join(unknown)}: not a product in Unleashed. Pick one from the "
                                                     "list as you type its code or name.")
+    problem = _batch_problem(order["lines"], choices)
+    if problem:
+        return _sales_form(form=request.form, error=problem)
     try:
-        made = create_sales_order(_ext()["client"], order, _choices("sales")["products_raw"])
+        made = create_sales_order(_ext()["client"], order, choices["products_raw"])
     except (OrderError, UnleashedError) as e:
         return _sales_form(form=request.form, error=_failed(e))
+    made = _save_batches(made, order["lines"], made.get("OrderNumber"))
     _saved("SalesOrders", made)
     _done("Made sales order", made.get("OrderNumber"))
     return redirect(url_for("dash.sales_detail", number=made.get("OrderNumber")))
@@ -298,15 +414,20 @@ def sales_order_edit(number):
         return blocked
     order = _sales_order_from(request.form)
     order["customer"] = so["customer_code"]
-    unknown = _unknown_products(order["lines"], _choices("sales"))
+    choices = _choices("sales")
+    unknown = _unknown_products(order["lines"], choices)
     if unknown:
         return _sales_form(found=so, form=request.form, error=f"{', '.join(unknown)}: not a product in Unleashed. Pick "
                                                               "one from the list as you type its code or name.")
+    problem = _batch_problem(order["lines"], choices)
+    if problem:
+        return _sales_form(found=so, form=request.form, error=problem)
     try:
-        changed = update_sales_order(_ext()["client"], so["guid"], order, _choices("sales")["products_raw"])
+        changed = update_sales_order(_ext()["client"], so["guid"], order, choices["products_raw"])
     except (OrderError, UnleashedError) as e:
         _saved("SalesOrders", _live("SalesOrders", so["guid"]))  # whatever part of it was kept
         return _sales_form(found=so, form=request.form, error=_failed(e))
+    changed = _save_batches(changed, order["lines"], number)
     _saved("SalesOrders", changed)
     _done("Saved", number)
     return redirect(back)

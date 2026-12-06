@@ -625,6 +625,56 @@ class OrderPageTests(unittest.TestCase):
         number = res.headers["Location"].rsplit("/", 1)[1]
         return number, next(p for p in self.ds.purchase_orders if p["OrderNumber"] == number)
 
+    def test_batches_are_chosen_on_the_sales_order_form_as_products_are_entered(self):
+        import json as _json
+        form = self.c.get("/sales/new").get_data(as_text=True)
+        # The form knows which products are tracked by batch, and what's in stock of them.
+        self.assertIn('id="order-batch-data"', form)
+        stock = _json.loads(form.split('id="order-batch-data">', 1)[1].split("</script>", 1)[0])
+        self.assertEqual([b["number"] for b in stock["CRM-HVY-HG"]][:2], ["CRM-HVY-HG-A", "CRM-HVY-HG-B"])
+        self.assertNotIn("SYR-VAN-750", stock)
+        self.assertIn('"batch": true', form)
+        self.assertIn('name="batches"', form)
+
+        def make(**extra):
+            return self.c.post("/sales/new", data={"customer": "WHSL-01", "warehouse": "GDN", "order_date": TODAY.isoformat(),
+                                                   "line_guid": ["", ""], "product": ["CRM-HVY-HG", "SYR-VAN-750"],
+                                                   "qty": ["5", "2"], "price": ["28", "26"], **extra})
+
+        # They have to add up to the line, and only a product tracked by batch has them; nothing is made.
+        before = len(self.ds.sales_orders)
+        bad = make(batches=[_json.dumps([["CRM-HVY-HG-A", 3]]), ""])
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("The batches for CRM-HVY-HG add up to 3, not the 5 on the line", bad.get_data(as_text=True))
+        self.assertIn("CRM-HVY-HG-A", bad.get_data(as_text=True))  # what was typed is kept
+        self.assertIn("SYR-VAN-750 isn&#39;t tracked by batch", make(batches=["", _json.dumps([["X", 2]])]).get_data(as_text=True))
+        self.assertEqual(len(self.ds.sales_orders), before)
+        # Made with them: on the order in Unleashed straight away, nothing out of stock.
+        res = make(batches=[_json.dumps([["CRM-HVY-HG-A", 3], ["CRM-HVY-HG-B", 2]]), ""])
+        self.assertEqual(res.status_code, 302)
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        held = next(o for o in self.ds.sales_orders if o["OrderNumber"] == number)
+        cream = next(l for l in held["Lines"] if l["ProductCode"] == "CRM-HVY-HG")
+        self.assertEqual([(b["Number"], b["Quantity"]) for b in cream["BatchNumbers"]], [("CRM-HVY-HG-A", 3), ("CRM-HVY-HG-B", 2)])
+        self.assertEqual(held["OrderStatus"], "Parked")
+        page = self.c.get(f"/sales/{number}").get_data(as_text=True)
+        self.assertNotIn("Batch not assigned", page)
+        self.assertIn("CRM-HVY-HG-A (3), CRM-HVY-HG-B (2)", page)
+
+        # Changing it: the form shows the batches it has; a line added gets its own.
+        so = self.reports.sales_order(number)
+        edit = self.c.get(f"/sales/{number}/edit").get_data(as_text=True)
+        self.assertIn('value="[[&#34;CRM-HVY-HG-A&#34;, 3.0], [&#34;CRM-HVY-HG-B&#34;, 2.0]]"', edit)
+        guids = {l["product_code"]: l["guid"] for l in so["lines"]}
+        self._post(f"/sales/{number}/edit", warehouse="GDN", order_date=TODAY.isoformat(),
+                   line_guid=[guids["CRM-HVY-HG"], guids["SYR-VAN-750"], ""],
+                   product=["CRM-HVY-HG", "SYR-VAN-750", "VSC-HG"], qty=["4", "2", "1"], price=["28", "26", "10"],
+                   batches=[_json.dumps([["CRM-HVY-HG-A", 4]]), "", ""])
+        held = next(o for o in self.ds.sales_orders if o["OrderNumber"] == number)
+        by_code = {l["ProductCode"]: l for l in held["Lines"]}
+        self.assertEqual([(b["Number"], b["Quantity"]) for b in by_code["CRM-HVY-HG"]["BatchNumbers"]], [("CRM-HVY-HG-A", 4)])
+        self.assertEqual((by_code["CRM-HVY-HG"]["OrderQuantity"], len(held["Lines"])), (4, 3))
+
     def test_batches_are_assigned_before_packing_and_printed_on_the_packing_slip(self):
         res = self._post("/sales/new", customer="WHSL-01", warehouse="GDN", order_date=TODAY.isoformat(), reference="PO 88",
                          comments="Back door", line_guid=["", ""], product=["CRM-HVY-HG", "SYR-VAN-750"], qty=["5", "2"],

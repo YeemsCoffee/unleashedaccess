@@ -668,3 +668,11 @@ fieldset.simptww-part h3 { font-size: 13px; margin: 4px 0 2px; color: var(--text
 .forecast-check, .forecast-more { border-top: 1px solid var(--line, rgba(0,0,0,.1)); padding: 8px 0; }
 .forecast-check summary, .forecast-more summary { cursor: pointer; }
 .forecast-check .table-wrap, .forecast-more .table-wrap { margin-top: 8px; }
+
+/* A sales order line's batches, under its product */
+.line-batches { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, rgba(0,0,0,.03)); max-width: 520px; }
+.line-batches .batch-head { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary, #666); margin-bottom: 4px; }
+.line-batches .batch-pick { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.line-batches .batch-pick .text-input { flex: 1 1 auto; min-width: 0; }
+.line-batches .batch-pick .qty-input { width: 6rem; flex: 0 0 auto; }
+.line-batches .batch-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }

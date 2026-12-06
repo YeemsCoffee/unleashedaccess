@@ -428,9 +428,20 @@ minimum and maximum stock levels in Unleashed, as on Stock on hand).
 
 ## Sales orders: batches and the packing slip
 
+**On the sales order form** (new or changing one): as soon as a product tracked by batch is
+picked, a *Batches* box opens under it, and when its quantity is entered the first expiring of
+what's in stock where the order ships from is filled in. The batches can be changed (each one's
+list says how many it has left and when it expires), split with **+ Another batch**, or removed;
+once one's been changed by hand it stays as typed, and a note says whether they add up to the
+line, or if a batch is asked for more than it has. Changing *Ship from* fills them in again from
+that warehouse. They're saved on the order in Unleashed with it (read back; nothing leaves
+stock), and the order is refused, with what was typed kept, when a line's batches don't add up to
+its quantity. Changing an order shows the batches it has.
+
 On an open sales order (Warehouse → Sales → the order):
 
-- **Assign batches…** (shown when something on it is tracked by batch): choose the batches to pick
+- **Assign batches…** (for an order made without them: from a store request, a forecast draft,
+  or in Unleashed; shown when something on it is tracked by batch): choose the batches to pick
   for each such product, with how many of each; they start as the first expiring of what's in
   stock in the order's warehouse. They have to add up to the line's quantity. They're saved on the
   order in Unleashed (nothing leaves stock yet) and read back. Until they are, the order says
