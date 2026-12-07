@@ -1,0 +1,52 @@
+{% extends "dash/base.html" %}
+{% block title %}Products{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ 'Removed products' if obsolete else 'Products' }}</h1>
+  <form method="get" class="filters">
+    {% if obsolete %}<input type="hidden" name="show" value="obsolete">{% endif %}
+    <label>Find <input class="text-input" type="search" name="q" value="{{ q }}" placeholder="Code, name or supplier's code"></label>
+    <label>Group <select name="group"><option value="">All groups</option>
+      {% for g in groups %}<option {{ 'selected' if g == group }}>{{ g }}</option>{% endfor %}</select></label>
+    <button class="btn">Show</button>
+  </form>
+</div>
+<div class="page-actions">
+  {% if not obsolete %}<a class="btn btn-primary" href="{{ url_for('dash.product_new', group=group or None) }}">+ New product</a>
+  <a class="btn btn-quiet" href="{{ url_for('dash.products', show='obsolete') }}">Removed products</a>
+  {% else %}<a class="btn" href="{{ url_for('dash.products') }}">← Products</a>{% endif %}
+</div>
+{% if write_problem %}<p class="recon recon-warn">! {{ write_problem }}</p>{% endif %}
+<p class="muted">{% if obsolete %}Products taken off the lists (obsolete in Unleashed). <strong>Bring back</strong> makes one active again.
+  {% else %}The products in Unleashed. <strong>Copy</strong> starts a new product set up like that one: the same group, units, supplier, prices,
+  batch tracking, stock levels and the rest; only its code, description, barcode and the supplier's code are new.{% endif %}</p>
+<section class="card">
+  <div class="table-wrap"><table class="products-list">
+    <thead><tr><th>Code</th><th>Product</th><th>Group</th><th>Kept in</th><th>Bought in</th><th>Supplier</th>
+      <th class="num">Buy</th><th class="num">Sell</th><th class="num" title="Minimum and maximum stock levels">Min · Max</th><th></th></tr></thead>
+    <tbody>
+    {% for p in products %}
+    <tr>
+      <td class="mono nowrap">{{ p.code }}</td>
+      <td>{{ p.description }}{% if p.batch or p.made or p.component or not p.sellable %}<div class="small muted">
+        {{ ['batch tracked' if p.batch, 'made here' if p.made, 'component' if p.component, 'not sold' if not p.sellable]|select|join(' · ') }}</div>{% endif %}</td>
+      <td>{{ p.group or '—' }}</td><td>{{ p.unit or '—' }}</td>
+      <td>{% set bought = p.units|selectattr('name', 'equalto', p.purchase_unit)|first %}{{ p.purchase_unit or '—' }}{% if bought %}
+        <div class="small muted">{{ bought.per|qty }} {{ p.unit }}</div>{% endif %}</td>
+      <td>{{ names.get(p.supplier) or p.supplier or '—' }}{% if p.supplier_code %}<div class="small muted mono">{{ p.supplier_code }}</div>{% endif %}</td>
+      <td class="num">{{ p.purchase_price|money if p.purchase_price is not none else '—' }}</td>
+      <td class="num">{{ p.sell_price|money if p.sell_price is not none else '—' }}</td>
+      <td class="num nowrap">{{ p.min|qty if p.min is not none else '—' }} · {{ p.max|qty if p.max is not none else '—' }}</td>
+      <td class="nowrap">{% if obsolete %}
+        <form method="post" action="{{ url_for('dash.product_restore', code=p.code) }}"><button class="btn btn-quiet">Bring back</button></form>
+        {% else %}<a class="btn btn-quiet" href="{{ url_for('dash.product_edit', code=p.code) }}">Edit</a>
+        <a class="btn btn-quiet" href="{{ url_for('dash.product_new', copy=p.code) }}">Copy</a>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="10" class="muted">{{ 'No removed products.' if obsolete else 'No products match.' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted small">{{ products|length }} product{{ 's' if products|length != 1 }}.</p>
+</section>
+{% endblock %}

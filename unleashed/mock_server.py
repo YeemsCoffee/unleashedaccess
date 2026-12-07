@@ -53,7 +53,9 @@ def create_mock_app(api_id=MOCK_API_ID, api_key=MOCK_API_KEY, today=None):
     @app.get("/Products")
     @app.get("/Products/<int:page>")
     def products(page=1):
-        items = [p for p in ds.products.values() if _match(p["ProductCode"], "productCode")]
+        everything = (request.args.get("includeObsolete") or "").lower() == "true"
+        items = [p for p in ds.products.values() if _match(p["ProductCode"], "productCode")
+                 and (everything or not p.get("Obsolete"))]
         group = request.args.get("productGroup")
         if group:
             items = [p for p in items if p["ProductGroup"] == group]
@@ -311,6 +313,8 @@ def create_mock_app(api_id=MOCK_API_ID, api_key=MOCK_API_KEY, today=None):
         return jsonify(_assembly(ds, a))
 
     mock_orders.register(app, ds, _sales_order, _purchase_order, _body_date, _ms_date_in)
+    from . import mock_products
+    mock_products.register(app, ds, _product)
     mock_returns.register(app, ds, _ms, _body_date, _ms_date_in, _product_ref, _customer_ref, _supplier_ref,
                           _warehouse_ref)
     mock_stock.register(app, ds, _ms, _body_date, _ms_date_in, _product_ref, _warehouse_ref, _paged, _modified_since)
@@ -430,6 +434,9 @@ def _product_ref(ds, code):
 
 
 def _product(ds, p):
+    written = getattr(ds, "product_docs", {}).get(p["ProductCode"])
+    if written is not None:  # added or changed through the API: as it was written
+        return dict(written, Obsolete=bool(p.get("Obsolete")))
     return {
         "Guid": p["Guid"], "ProductCode": p["ProductCode"],
         "ProductDescription": p["ProductDescription"],

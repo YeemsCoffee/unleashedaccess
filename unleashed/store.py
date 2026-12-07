@@ -195,6 +195,17 @@ class LocalStore:
                 " ON CONFLICT (kind, key) DO UPDATE SET data = excluded.data",
                 [(kind, str(i.get(key_field) or n), json.dumps(i)) for n, i in enumerate(items)])
 
+    def put_record(self, kind, item, key_field):
+        """Add or replace one reference record (a product just added or changed in Unleashed)."""
+        with self.db.connect() as conn:
+            conn.execute("INSERT INTO ul_records (kind, key, data) VALUES (?, ?, ?)"
+                         " ON CONFLICT (kind, key) DO UPDATE SET data = excluded.data",
+                         (kind, str(item.get(key_field)), json.dumps(item)))
+
+    def drop_record(self, kind, key):
+        """Take one reference record out (a product made obsolete: the lists leave those out)."""
+        self.db.execute("DELETE FROM ul_records WHERE kind = ? AND key = ?", (kind, str(key)))
+
     def records(self, kind):
         return [json.loads(r["data"]) for r in self.db.query(
             "SELECT data FROM ul_records WHERE kind = ? ORDER BY key", (kind,))]

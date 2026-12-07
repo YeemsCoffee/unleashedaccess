@@ -1123,3 +1123,34 @@ function fromTemplate(id, values) {
     draw(row, kept.length ? kept : firstExpiring(code, num(row.querySelector("[name=qty]").value)));
   });
 })();
+
+/* A product's form: another unit row, and a new product's code suggested from its group (the
+   next number after the group's highest, when its codes are numbers). */
+(function () {
+  "use strict";
+  var form = document.querySelector("[data-product-form]");
+  if (!form) return;
+  var add = form.querySelector("[data-add-alt-unit]"), rows = form.querySelector("[data-alt-units]");
+  if (add && rows) add.addEventListener("click", function () {
+    var last = rows.querySelector("tr:last-child");
+    if (!last || rows.children.length >= 6) return;
+    var row = last.cloneNode(true);
+    row.querySelector("select").value = "";
+    row.querySelector("input").value = "";
+    rows.appendChild(row);
+    row.querySelector("select").focus();
+  });
+  var data = document.getElementById("next-codes"), group = form.querySelector("[data-group]");
+  var code = form.querySelector("[data-code]"), note = form.querySelector("[data-next-code]");
+  if (!data || !group || !code || !note) return;
+  var next = JSON.parse(data.textContent), suggested = "";
+  function suggest() {
+    var value = next[group.value] || "";
+    if (!code.value || code.value === suggested) code.value = value;  // never over one typed
+    suggested = value;
+    note.textContent = value ? "Next code in " + group.value + ": " + value : "";
+  }
+  group.addEventListener("change", suggest);
+  code.addEventListener("input", function () { if (code.value !== suggested) suggested = ""; });
+  if (!code.value) suggest();
+})();

@@ -383,10 +383,10 @@ class DashboardPageTests(unittest.TestCase):
         self.assertEqual(overview[5:], ["Overview", "COGS"])  # Finance's pages
         self.assertEqual(links("/", active=True), ["Finance", "Overview"])
         # Stock movement and adjustments are under Transactions, with transfers and stock counts.
-        warehouse = ["Stock on hand", "Purchases", "Sales", "Store orders", "Transactions", "Batches", "Waste"]
+        warehouse = ["Stock on hand", "Products", "Purchases", "Sales", "Store orders", "Transactions", "Batches", "Waste"]
         for path in ("/stock-on-hand", "/transactions", "/stock-movement", "/adjustments", "/transfers",
                      "/stock-counts", "/transactions/history", "/adjustments/new", "/transfers/new"):
-            self.assertEqual(links(path)[5:12], warehouse, path)
+            self.assertEqual(links(path)[5:13], warehouse, path)
         for path in ("/stock-movement", "/adjustments", "/transfers", "/stock-counts", "/transactions/history"):
             self.assertEqual(links(path, active=True), ["Warehouse", "Transactions"], path)
         sub = self.client.get("/stock-movement").get_data(as_text=True)
@@ -734,6 +734,71 @@ class OrderPageTests(unittest.TestCase):
                       .get_data(as_text=True))
         self.assertEqual(self.c.get(f"/sales/{number}/slip").status_code, 200)
         self.assertEqual(self.c.get("/sales/SO-NOPE/slip").status_code, 404)
+
+    def test_products_are_added_copied_changed_removed_and_brought_back(self):
+        listed = self.c.get("/products").get_data(as_text=True)
+        for text in ("Oat Milk Barista 32 oz", "+ New product", "Removed products", ">Copy<", ">Edit<"):
+            self.assertIn(text, listed)
+        # A copy starts with everything but the code, description, barcode and supplier's code.
+        copy = self.c.get("/products/new?copy=MILK-OAT-QT").get_data(as_text=True)
+        self.assertIn("set up like MILK-OAT-QT", copy)
+        self.assertIn('<option value="SUP-DAIRY" selected>', copy)
+        self.assertIn('name="alt_per" value="12"', copy)
+        self.assertIn('name="code" value=""', copy)
+        # A group whose codes are numbers (as Yeems' are) suggests the next one; these made-up ones aren't.
+        from unleashed.product_writes import next_code
+        self.assertEqual((next_code(["30000055", "30000012", "30000099"]), next_code(["00042", "00007"]),
+                          next_code(["MILK-OAT-QT"])), ("30000100", "00043", None))
+        form = {"copied": "MILK-OAT-QT", "group": "Dairy", "code": "MILK-SOY-QT", "description": "Soy Milk Barista 32 oz",
+                "notes": "SoyCo barista", "unit": "Each", "purchase_unit": "Case", "alt_unit": ["Case", ""], "alt_per": ["12", ""],
+                "supplier": "SUP-DAIRY", "supplier_code": "SOY-32", "supplier_price": "40", "lead_days": "1", "min_order": "",
+                "purchase_price": "3.4", "sell_price": "", "batch": "1", "sellable": "1", "purchasable": "1", "min": "6", "max": "24",
+                "barcode": ""}
+        # Checked before anything is sent.
+        for change, said in (({"code": "milk-oat-qt"}, "already a product code"), ({"unit": "Furlong"}, "Choose the unit it"),
+                             ({"purchase_unit": "Box"}, "has to be the unit it"), ({"alt_per": ["0", ""]}, "Say how many Each are in one Case"),
+                             ({"min": "30"}, "maximum stock level can"), ({"supplier_price": "ten"}, "must be a number"),
+                             ({"description": " "}, "Give the product a description")):
+            bad = self.c.post("/products/new", data=dict(form, **change))
+            self.assertEqual(bad.status_code, 400, change)
+            self.assertIn(said, bad.get_data(as_text=True).replace("&#39;", "'"), change)
+        self.assertNotIn("MILK-SOY-QT", self.ds.products)
+        added = self.c.post("/products/new", data=form, follow_redirects=True).get_data(as_text=True)
+        self.assertIn("Added MILK-SOY-QT · Soy Milk Barista 32 oz to Unleashed, set up like MILK-OAT-QT", added)
+        held = self.ds.product_docs["MILK-SOY-QT"]
+        self.assertEqual((held["UnitOfMeasure"]["Name"], held["DefaultPurchasesUnitOfMeasure"]["Name"], held["IsBatchTracked"]),
+                         ("Each", "Case", True))
+        self.assertEqual([(a["Name"], a["ConversionRate"]) for a in held["AlternateUnitsOfMeasure"]], [("Case", 12.0)])
+        self.assertEqual((held["Supplier"]["SupplierCode"], held["Supplier"]["SupplierProductCode"], held["Supplier"]["SupplierProductPrice"],
+                          held["Supplier"]["UnitOfMeasure"]["Name"]), ("SUP-DAIRY", "SOY-32", 40.0, "Case"))
+        self.assertEqual((held["MinStockAlertLevel"], held["MaxStockAlertLevel"], held["Notes"]), (6.0, 24.0, "SoyCo barista"))
+        # In the copy straight away: on the order forms, bought by the case.
+        self.assertIn('value="MILK-SOY-QT"', self.c.get("/purchases/new").get_data(as_text=True))
+        self.assertIn('value="MILK-SOY-QT"', self.c.get("/sales/new").get_data(as_text=True))
+
+        # Changed: what Core shows, and the rest of the product sent back as it was.
+        held["SellPriceTier1"] = {"Name": "Wholesale", "Value": "4.10"}
+        self.c.post("/products/MILK-SOY-QT/edit", data=dict(form, sell_price="5.5", alt_per=["10", ""], code="IGNORED"))
+        held = self.ds.product_docs["MILK-SOY-QT"]
+        self.assertEqual((held["ProductCode"], held["DefaultSellPrice"], held["AlternateUnitsOfMeasure"][0]["ConversionRate"]),
+                         ("MILK-SOY-QT", 5.5, 10.0))
+        self.assertEqual(held["SellPriceTier1"], {"Name": "Wholesale", "Value": "4.10"})
+        edit = self.c.get("/products/MILK-SOY-QT/edit").get_data(as_text=True)
+        self.assertIn("doesn't change the unit it's kept in while it has other units", edit)
+
+        # Removed: refused while there's stock (Unleashed's rule); then made obsolete, and back.
+        refused = self.c.post("/products/MILK-WHL-GAL/remove", follow_redirects=True).get_data(as_text=True)
+        self.assertIn("MILK-WHL-GAL wasn&#39;t removed. Unleashed said:", refused)
+        self.assertFalse(self.ds.products["MILK-WHL-GAL"].get("Obsolete"))
+        self.c.post("/products/MILK-SOY-QT/remove")
+        self.assertTrue(self.ds.products["MILK-SOY-QT"]["Obsolete"])
+        self.assertNotIn('value="MILK-SOY-QT"', self.c.get("/purchases/new").get_data(as_text=True))
+        self.assertNotIn("MILK-SOY-QT", self.c.get("/products").get_data(as_text=True))
+        self.assertIn("MILK-SOY-QT", self.c.get("/products?show=obsolete").get_data(as_text=True))
+        self.c.post("/products/MILK-SOY-QT/restore")
+        self.assertFalse(self.ds.products["MILK-SOY-QT"]["Obsolete"])
+        self.assertIn('value="MILK-SOY-QT"', self.c.get("/purchases/new").get_data(as_text=True))
+        self.assertEqual(self.c.get("/products/NO-SUCH/edit").status_code, 404)
 
     def test_a_purchase_order_is_in_the_products_purchasing_unit(self):
         """Oat milk is stocked by the carton and bought by the case of 12."""

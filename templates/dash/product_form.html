@@ -1,0 +1,103 @@
+{% extends "dash/base.html" %}
+{% block title %}{{ ('Edit ' ~ product.ProductCode) if product else 'New product' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{% if product %}{{ product.ProductCode }} · {{ product.ProductDescription }}{% elif copied %}New product, set up like {{ copied }}{% else %}New product{% endif %}</h1>
+  <a href="{{ url_for('dash.products') }}">← Products</a>
+</div>
+{% if write_problem %}<p class="recon recon-warn">! {{ write_problem }}</p>{% endif %}
+{% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
+{% if copied and not error %}<p class="recon recon-ok">✓ Everything is copied from {{ copied }} except its code, description, barcode and the supplier's code
+  for it. Check each, then add it.</p>{% endif %}
+<form method="post" class="card maint-form product-form" data-product-form>
+  {% if copied %}<input type="hidden" name="copied" value="{{ copied }}">{% endif %}
+  <h2>Details</h2>
+  <div class="filters new-order">
+    <label>Product group <select name="group" data-group><option value="">None</option>
+      {% for g in groups %}<option {{ 'selected' if g == f.group }}>{{ g }}</option>{% endfor %}</select></label>
+    <label>Product code
+      {% if product %}<input value="{{ product.ProductCode }}" disabled>
+      {% else %}<input name="code" value="{{ f.code }}" maxlength="100" required autocomplete="off" data-code>{% endif %}</label>
+  </div>
+  {% if not product %}<p class="muted small" data-next-code></p>{% endif %}
+  <label class="block">Description <input class="text-input wide" name="description" value="{{ f.description }}" maxlength="500" required
+    placeholder="The item's name as it shows on every Unleashed screen"></label>
+  <label class="block">Notes <textarea name="notes" rows="2" placeholder="e.g. the vendor's own name for it">{{ f.notes }}</textarea></label>
+
+  <h2>Units</h2>
+  <p class="muted small">The unit it's <strong>kept in</strong> is what stock is counted in. Other units are ones it's bought in, with how many of the
+    kept unit are in one (a case of 6 bottles: 6). A unit has to exist in Unleashed first.</p>
+  <div class="filters new-order">
+    <label>Kept in stock in
+      <select name="unit" required {{ 'disabled' if has_alternates }} data-unit><option value="">Choose…</option>
+        {% for u in units %}<option {{ 'selected' if u == f.unit }}>{{ u }}</option>{% endfor %}</select>
+      {% if has_alternates %}<input type="hidden" name="unit" value="{{ f.unit }}">{% endif %}</label>
+    <label>Bought in <select name="purchase_unit" data-purchase-unit>
+      <option value="">The unit it's kept in</option>
+      {% for u in units %}<option {{ 'selected' if u == f.purchase_unit and u != f.unit }}>{{ u }}</option>{% endfor %}</select></label>
+  </div>
+  {% if has_alternates %}<p class="muted small">Unleashed doesn't change the unit it's kept in while it has other units.</p>{% endif %}
+  <div class="table-wrap"><table class="order-lines product-units">
+    <thead><tr><th>Other unit</th><th class="num">How many in one</th></tr></thead>
+    <tbody data-alt-units>
+      {% for u in (f.units or []) + [{'name': '', 'per': none}] %}
+      <tr><td><select name="alt_unit" aria-label="Other unit"><option value="">—</option>
+        {% for name in units %}<option {{ 'selected' if name == u.name }}>{{ name }}</option>{% endfor %}</select></td>
+        <td class="num"><input class="qty-input" type="number" name="alt_per" value="{{ u.per|plain if u.per is not none }}" min="0" step="any"
+          inputmode="decimal" aria-label="How many in one"></td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <div><button type="button" class="btn btn-quiet" data-add-alt-unit>+ Another unit</button></div>
+
+  <h2>Supplier and prices</h2>
+  <div class="filters new-order">
+    <label>Supplier <select name="supplier"><option value="">None</option>
+      {% for s in suppliers %}<option value="{{ s.SupplierCode }}" {{ 'selected' if s.SupplierCode == f.supplier }}>{{ s.SupplierName or s.SupplierCode }}</option>{% endfor %}</select></label>
+    <label>Supplier's product code <input name="supplier_code" value="{{ f.supplier_code }}" maxlength="100" placeholder="Optional"></label>
+  </div>
+  <div class="filters new-order">
+    <label>Supplier's price (per unit bought) <input class="qty-input" type="number" name="supplier_price" value="{{ f.supplier_price|plain if f.supplier_price is not none }}" min="0" step="any" inputmode="decimal"></label>
+    <label>Lead time (days) <input class="qty-input" type="number" name="lead_days" value="{{ f.lead_days|plain if f.lead_days is not none }}" min="0" step="1" inputmode="numeric"></label>
+    <label>Minimum order <input class="qty-input" type="number" name="min_order" value="{{ f.min_order|plain if f.min_order is not none }}" min="0" step="any" inputmode="decimal"></label>
+  </div>
+  <div class="filters new-order">
+    <label>Purchase price (per unit kept) <input class="qty-input" type="number" name="purchase_price" value="{{ f.purchase_price|plain if f.purchase_price is not none }}" min="0" step="any" inputmode="decimal"></label>
+    <label>Sell price <input class="qty-input" type="number" name="sell_price" value="{{ f.sell_price|plain if f.sell_price is not none }}" min="0" step="any" inputmode="decimal"></label>
+  </div>
+
+  <h2>Type</h2>
+  <div class="check-grid">
+    <label class="check-field"><input type="checkbox" name="batch" value="1" {{ 'checked' if f.batch }} {{ 'disabled' if product and stock }}> Tracked by batch</label>
+    {% if product and stock %}{% if f.batch %}<input type="hidden" name="batch" value="1">{% endif %}{% endif %}
+    <label class="check-field"><input type="checkbox" name="component" value="1" {{ 'checked' if f.component }}> Component (an ingredient in something made here)</label>
+    <label class="check-field"><input type="checkbox" name="made" value="1" {{ 'checked' if f.made }}> Made here (has a bill of materials)</label>
+    <label class="check-field"><input type="checkbox" name="sellable" value="1" {{ 'checked' if f.sellable }}> Sold (on sales orders)</label>
+    <label class="check-field"><input type="checkbox" name="purchasable" value="1" {{ 'checked' if f.purchasable }}> Bought (on purchase orders)</label>
+  </div>
+  {% if product and stock %}<p class="muted small">Batch tracking can't change while it has stock ({{ stock|qty }} on hand) or open orders.</p>{% endif %}
+
+  <h2>Stock levels and barcode</h2>
+  <div class="filters new-order">
+    <label>Minimum stock <input class="qty-input" type="number" name="min" value="{{ f.min|plain if f.min is not none }}" min="0" step="any" inputmode="decimal"></label>
+    <label>Maximum stock <input class="qty-input" type="number" name="max" value="{{ f.max|plain if f.max is not none }}" min="0" step="any" inputmode="decimal"></label>
+    <label>Barcode <input name="barcode" value="{{ f.barcode }}" maxlength="200" placeholder="Optional"></label>
+  </div>
+
+  <div class="run-actions">
+    <button class="btn btn-primary" {{ 'disabled' if write_problem }}>{{ 'Save' if product else 'Add the product to Unleashed' }}</button>
+    <a class="btn" href="{{ url_for('dash.products') }}">Cancel</a>
+    {% if product %}<a class="btn btn-quiet" href="{{ url_for('dash.product_new', copy=product.ProductCode) }}">Copy to a new product</a>{% endif %}
+  </div>
+  <script type="application/json" id="next-codes">{{ next_codes|tojson }}</script>
+</form>
+{% if product %}
+<form method="post" action="{{ url_for('dash.product_remove', code=product.ProductCode) }}" class="card"
+  onsubmit='return confirm({{ ("Remove " ~ product.ProductCode ~ "? It becomes obsolete in Unleashed: off the lists and order forms. It can be brought back.")|tojson }})'>
+  <h2>Remove</h2>
+  <p class="muted small">Makes it obsolete in Unleashed: it's taken off the lists and the order forms, and its history stays. Unleashed won't while it
+    has stock on hand{% if stock %} (it has {{ stock|qty }}){% endif %} or is on an open order. It can be brought back under Products → Removed products.</p>
+  <button class="btn btn-quiet" {{ 'disabled' if write_problem }}>Remove {{ product.ProductCode }}</button>
+</form>
+{% endif %}
+{% endblock %}

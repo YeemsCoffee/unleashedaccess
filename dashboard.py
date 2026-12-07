@@ -143,7 +143,7 @@ def _ctx():
 # is open. Settings is only shown to admins.
 _TABS = [
     ("finance", [("dash.overview", "Overview"), ("dash.cogs_page", "COGS")]),
-    ("warehouse", [("dash.stock_on_hand", "Stock on hand"),
+    ("warehouse", [("dash.stock_on_hand", "Stock on hand"), ("dash.products", "Products"),
                    ("dash.purchases", "Purchases"), ("dash.sales", "Sales"),
                    ("dash.store_orders", "Store orders", "store_orders"),
                    ("dash.transactions", "Transactions"), ("dash.batches", "Batches"),
@@ -185,6 +185,7 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.sales_order_new": "dash.sales", "dash.sales_order_edit": "dash.sales",
             "dash.sales_order_complete": "dash.sales", "dash.sales_order_delete": "dash.sales",
             "dash.sales_order_batches": "dash.sales", "dash.sales_order_slip": "dash.sales",
+            **{f"dash.{p}": "dash.products" for p in ("product_new", "product_edit", "product_remove", "product_restore")},
             "dash.purchase_order_new": "dash.purchases", "dash.purchase_order_edit": "dash.purchases",
             "dash.purchase_order_receive": "dash.purchases", "dash.purchase_order_complete": "dash.purchases",
             "dash.purchase_order_delete": "dash.purchases", "dash.purchase_order_email": "dash.purchases",
@@ -1704,6 +1705,7 @@ def init_app(app):
     app.extensions["vendor_emails"] = VendorEmails(db)
     import order_pages  # noqa: F401 (adds making, changing, completing and receiving orders)
     import store_order_pages  # noqa: F401 (adds store ordering)
+    import product_pages  # noqa: F401 (adds Products: added, copied, changed and removed in Unleashed)
     from reorder import VendorSchedules
     app.extensions["vendor_schedules"] = VendorSchedules(db)
     from square import SquareSales

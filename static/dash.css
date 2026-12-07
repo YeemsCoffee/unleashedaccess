@@ -676,3 +676,10 @@ fieldset.simptww-part h3 { font-size: 13px; margin: 4px 0 2px; color: var(--text
 .line-batches .batch-pick .text-input { flex: 1 1 auto; min-width: 0; }
 .line-batches .batch-pick .qty-input { width: 6rem; flex: 0 0 auto; }
 .line-batches .batch-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* Products */
+.product-form .check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; margin-bottom: 8px; }
+.product-units select { min-width: 9rem; }
+.products-list td form { display: inline; }
+.product-form h2 { margin-top: 22px; }
+.product-form h2:first-of-type { margin-top: 0; }

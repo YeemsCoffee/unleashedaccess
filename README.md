@@ -426,6 +426,36 @@ minimum and maximum stock levels in Unleashed, as on Stock on hand).
   months, biggest change first; pick a product for every order of it in the last 12 months, with
   the change at each. Both have a CSV.
 
+## Products: added, copied, changed and removed
+
+Warehouse → **Products** lists the products in Unleashed (find by code, name or the supplier's
+code; filter by group), and adds and changes them in Unleashed from Core, with the details its own
+Add Product screen sets a product up with:
+
+- **Details**: product group, product code, description and notes (e.g. the vendor's own name for
+  it). A new product's code is suggested from its group when the group's codes are numbers: one
+  more than the highest, as long (30000055 → 30000056); it can be typed over.
+- **Units**: the unit it's *kept in* (stock is counted in it), other units it's bought in with how
+  many of the kept unit are in one (a case of 6 bottles: 6), and which unit it's *bought in*. A
+  unit has to exist in Unleashed first: its API can list units, not add them.
+- **Supplier and prices**: the supplier, their product code and price (per unit bought), lead
+  time, minimum order; the default purchase price (per unit kept) and sell price.
+- **Type**: tracked by batch, component, made here, sold, bought.
+- **Stock levels and barcode**: minimum and maximum stock (the par levels Stock on hand and the
+  reorder plan use), barcode.
+
+**Copy** (on the list, or on a product's page) starts a new product set up like another: the same
+group, units, supplier, prices, type, stock levels and notes; only its code, description, barcode
+and the supplier's code are new. **Edit** changes one: Unleashed replaces the whole product on a
+change, so Core reads it first and sends everything it doesn't show (sell price tiers, accounts,
+dimensions...) back as it was. Unleashed's own rules hold: a code can't change; the unit it's kept
+in can't change while it has other units; batch tracking can't change while it has stock or open
+orders (the form says so). Everything is checked before it's sent, and read back after.
+
+**Remove** makes a product obsolete in Unleashed: it's taken off the lists and order forms and its
+history stays. Unleashed refuses while it has stock on hand or is on an open order (Core says so).
+**Removed products** lists them, with **Bring back**. Anyone with Warehouse access can do this.
+
 ## Sales orders: batches and the packing slip
 
 **On the sales order form** (new or changing one): as soon as a product tracked by batch is
@@ -1211,6 +1241,7 @@ unleashedaccess/
 ├── stock_pages.py      # the Transactions tab: recent, history, adjustments, transfers, stock counts
 ├── stock_counts.py     # stock counts kept in Core, posted to Unleashed as an adjustment
 ├── store_orders.py     # store par levels and requests; store_order_pages.py: their pages
+├── product_pages.py    # Products: added, copied, changed and removed in Unleashed (unleashed/product_writes.py)
 ├── attention.py        # what needs attention, by role: the page and the morning email
 ├── reorder.py          # vendor delivery schedules and the reorder plan (when and how much to order)
 ├── forecast.py         # what each store will order next, from its sales orders (admins only): the rules
