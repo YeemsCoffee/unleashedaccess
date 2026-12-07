@@ -9,3 +9,4 @@ venv/
 .env
 # Deploy zips (git archive -o unleashedaccess.zip HEAD)
 *.zip
+sales_shipments_report.json

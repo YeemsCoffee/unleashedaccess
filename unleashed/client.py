@@ -251,8 +251,8 @@ class UnleashedClient:
         self._cache[key] = (time.monotonic(), data)
         return data
 
-    def post(self, endpoint, body=None):
-        return self._write("POST", endpoint, body)
+    def post(self, endpoint, body=None, params=None):
+        return self._write("POST", endpoint, body, params)
 
     def put(self, endpoint, body):
         return self._write("PUT", endpoint, body)
@@ -260,9 +260,10 @@ class UnleashedClient:
     def delete(self, endpoint):
         return self._write("DELETE", endpoint, None)
 
-    def _write(self, method, endpoint, body):
-        """One POST/PUT with a JSON body. Unleashed signs the query string, empty here.
+    def _write(self, method, endpoint, body, params=None):
+        """One POST/PUT with a JSON body. Unleashed signs the query string (usually empty).
         Only a rate limit is retried: anything else may already have taken effect."""
+        query_string = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v not in (None, "")}, safe=",")
         if not self.api_id or not self.api_key:
             raise UnleashedError("Unleashed API ID/key are not configured "
                                  "(set UNLEASHED_API_ID and UNLEASHED_API_KEY).")
@@ -271,14 +272,14 @@ class UnleashedClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
             "api-auth-id": self.api_id,
-            "api-auth-signature": sign("", self.api_key),
+            "api-auth-signature": sign(query_string, self.api_key),
             "client-type": self.client_type,
         }
         started = time.monotonic()
         status, text, error = None, None, None
         try:
             for wait in RETRY_WAITS:
-                status, text = self.transport.send(method, path, "", headers,
+                status, text = self.transport.send(method, path, query_string, headers,
                                                    None if method == "DELETE" else json.dumps(body or {}))
                 if status != 429 or wait is None:
                     break
@@ -293,7 +294,7 @@ class UnleashedClient:
         except ValueError:
             data = {}  # accepted, but the reply isn't JSON
         finally:
-            self._log(path, "", status, started, None, error, method=method)
+            self._log(path, query_string, status, started, None, error, method=method)
             self._cache.clear()  # whatever changed may be in cached reads
         return data
 
