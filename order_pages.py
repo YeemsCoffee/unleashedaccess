@@ -12,7 +12,8 @@ from flask import abort, current_app, flash, redirect, render_template, request,
 
 from dashboard import (_ext, _person, _sync_soon, _write_problem, bp, current_user, reports)
 from unleashed.client import UnleashedError, parse_date
-from unleashed.order_writes import (OPEN_PURCHASES, OPEN_SALES, RECEIVED_PURCHASES, OrderError, complete_credit,
+from unleashed.order_writes import (OPEN_PURCHASES, OPEN_SALES, RECEIVED_PURCHASES, OrderError, batch_shortfall,
+                                    complete_credit,
                                     purchasable_units, purchase_unit, same_unit,
                                     complete_purchase_order, complete_sales_order, complete_supplier_return, set_sales_batches,
                                     create_credit, create_purchase_order, create_sales_order,
@@ -109,6 +110,18 @@ def _batch_problem(lines, choices):
     return None
 
 
+def _batch_stock_problem(warehouse, lines):
+    """Why the lines' batches can't go out of `warehouse` (not there, or not that much), or None."""
+    client = _ext()["client"]
+    wanted = [(l["product_code"], b["number"], b["qty"]) for l in lines for b in l.get("batches") or []]
+    if not wanted or client is None:
+        return None
+    try:
+        return batch_shortfall(client, warehouse, wanted)
+    except UnleashedError as e:
+        return f"Couldn't check the batches in stock: {e}"
+
+
 def _batches_onto(made, lines, kept_guids=None):
     """{Unleashed line guid: [{"number", "qty"}]} for the `lines` given batches, on the order as
     Unleashed holds it (`made`): a line kept (with its guid) by its guid, a new one by the next
@@ -168,6 +181,14 @@ def _batch_stock(choices):
     return stock
 
 
+def _batch_is(batch, code, warehouse):
+    """Whether a batch Unleashed listed is of product `code` in `warehouse` (its filters aren't
+    relied on to have done it)."""
+    of = batch.get("ProductCode") or (batch.get("Product") or {}).get("ProductCode")
+    where = batch.get("WarehouseCode") or _warehouse_of(batch)
+    return (not of or of == code) and (not warehouse or not where or where == warehouse)
+
+
 def _warehouse_of(batch):
     w = batch.get("Warehouse")
     return (w.get("WarehouseCode") if isinstance(w, dict) else w) or None
@@ -210,7 +231,7 @@ def _live(endpoint, guid):
     client = _ext()["client"]
     client.clear_cache()
     try:
-        doc = client.get(f"{endpoint}/{guid}")
+        doc = client.get(f"{endpoint}/{guid}", {"serialBatch": "true"} if endpoint == "SalesOrders" else None)
     except UnleashedError:
         return None
     return doc if isinstance(doc, dict) and doc.get("Guid") else None
@@ -380,7 +401,8 @@ def sales_order_new():
     if unknown:
         return _sales_form(form=request.form, error=f"{', '.join(unknown)}: not a product in Unleashed. Pick one from the "
                                                     "list as you type its code or name.")
-    problem = _batch_problem(order["lines"], choices)
+    problem = _batch_problem(order["lines"], choices) or _batch_stock_problem(order["warehouse"] or choices["default_warehouse"],
+                                                                              order["lines"])
     if problem:
         return _sales_form(form=request.form, error=problem)
     try:
@@ -419,7 +441,8 @@ def sales_order_edit(number):
     if unknown:
         return _sales_form(found=so, form=request.form, error=f"{', '.join(unknown)}: not a product in Unleashed. Pick "
                                                               "one from the list as you type its code or name.")
-    problem = _batch_problem(order["lines"], choices)
+    problem = _batch_problem(order["lines"], choices) or _batch_stock_problem(order["warehouse"] or so["warehouse"],
+                                                                              order["lines"])
     if problem:
         return _sales_form(found=so, form=request.form, error=problem)
     try:
@@ -447,7 +470,8 @@ def _sales_batches(so):
             batches = []
         available[l["guid"]] = sorted(
             ({"number": b.get("Number") or b.get("BatchNumber"), "qty": float(b.get("Quantity") or 0),
-              "expiry": parse_date(b.get("ExpiryDate"))} for b in batches if float(b.get("Quantity") or 0) > 0),
+              "expiry": parse_date(b.get("ExpiryDate"))} for b in batches if float(b.get("Quantity") or 0) > 0
+             and _batch_is(b, l["product_code"], so["warehouse"])),
             key=lambda b: (b["expiry"] or dt.date.max, b["number"] or ""))
     return tracked, available
 
@@ -1125,7 +1149,8 @@ def purchase_order_return(number):
         except UnleashedError:
             batches = []
         available[code] = [{"number": b.get("Number") or b.get("BatchNumber"), "qty": float(b.get("Quantity") or 0),
-                            "expiry": parse_date(b.get("ExpiryDate"))} for b in batches if float(b.get("Quantity") or 0) > 0]
+                            "expiry": parse_date(b.get("ExpiryDate"))} for b in batches if float(b.get("Quantity") or 0) > 0
+                           and _batch_is(b, code, po["warehouse"])]
 
     def field(name, key):
         return f"{name}-{key[0]}-{key[1]}"
@@ -1177,7 +1202,7 @@ def purchase_order_return(number):
     ret = {"date": _date(form.get("date"), r.today), "reference": (form.get("reference") or "").strip()[:500],
            "comments": (form.get("comments") or "").strip()[:1024], "lines": lines}
     try:
-        made = create_supplier_return(client, number, ret, complete=bool(form.get("complete")))
+        made = create_supplier_return(client, number, ret, complete=bool(form.get("complete")), warehouse=po["warehouse"])
     except (OrderError, UnleashedError) as e:
         return page(_failed(e))
     _saved("SupplierReturns", made)

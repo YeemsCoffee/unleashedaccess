@@ -26,7 +26,7 @@ import datetime as dt
 import uuid
 
 from .client import UnleashedError, body_date, parse_date
-from .order_writes import TOLERANCE, OrderError, _get, money
+from .order_writes import TOLERANCE, OrderError, _get, batch_levels, batch_shortfall, money
 
 OPEN_TRANSFERS = ("Parked", "Placed")
 
@@ -76,6 +76,12 @@ def create_adjustment(client, adjustment, stock_fn=None):
             raise StockWriteError(f"{l['product_code']} doesn't change.")
         if (l.get("value_change") or 0) * l["change"] < 0:
             raise StockWriteError(f"{l['product_code']}: the value should go the same way as the quantity.")
+    # A batch taken out has to be there, with that much (one put in can be new).
+    problem = batch_shortfall(client, adjustment["warehouse"], [(l["product_code"], b["number"], -b["change"])
+                                                                for l in lines for b in l.get("batches") or []
+                                                                if b["change"] < 0])
+    if problem:
+        raise StockWriteError(problem)
     before = stock_fn(adjustment["warehouse"]) if stock_fn else None
     if before is not None:
         for l in lines:
@@ -251,23 +257,6 @@ def complete_transfer(client, guid):
 TRANSFER_BATCH_REASON = "Transfer batches"
 
 
-def batch_levels(client, codes):
-    """{(warehouse, product code, batch number): (quantity, expiry)} in stock now, read from
-    Unleashed itself, for `codes`."""
-    client.clear_cache()
-    out = {}
-    for b in client.get_all("BatchNumbers", {}):
-        code = b.get("ProductCode") or (b.get("Product") or {}).get("ProductCode")
-        if code not in codes:
-            continue
-        w = b.get("WarehouseCode") or b.get("Warehouse")
-        w = w.get("WarehouseCode") if isinstance(w, dict) else w
-        number = b.get("Number") or b.get("BatchNumber")
-        qty, expiry = out.get((w, code, number), (0.0, None))
-        out[(w, code, number)] = (qty + float(b.get("Quantity") or 0), expiry or b.get("ExpiryDate"))
-    return out
-
-
 def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
     """Complete an open transfer moving the batches chosen in Core: `batches` {line guid:
     [{"number", "qty"}]}, every line of a product in `tracked` (codes tracked by batch) given
@@ -308,12 +297,10 @@ def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
 
     codes = set(wanted)
     before = batch_levels(client, codes)
-    short = [f"batch {n} of {code} ({before.get((source, code, n), (0.0,))[0]:g} there)"
-             for code, chosen in wanted.items() for n, q in chosen.items()
-             if before.get((source, code, n), (0.0,))[0] + TOLERANCE < q]
-    if short:
-        raise StockWriteError(f"{source} hasn't enough of {', '.join(short)} to complete {number}. Choose other "
-                              "batches (Edit).")
+    problem = batch_shortfall(client, source, [(code, n, q) for code, chosen in wanted.items() for n, q in chosen.items()],
+                              before)
+    if problem:
+        raise StockWriteError(f"{problem} {number} wasn't completed: change its batches (Edit).")
 
     done = complete_transfer(client, guid)
     after = batch_levels(client, codes)

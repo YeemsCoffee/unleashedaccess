@@ -130,6 +130,12 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
                         "ExpiryDate": body_date(x.get("ExpiryDate")) if x.get("ExpiryDate") else None})
         return out
 
+    def allocatable(so, code, batches):
+        """The batches Unleashed keeps on a sales order line: "If not defined OR the batch is not
+        in the selected warehouse, post will succeed and batch numbers will not be allocated"."""
+        warehouse = so.get("WarehouseCode") or ds.default_warehouse
+        return [b for b in batches if ds.find_batch(code, warehouse, b["Number"]) is not None]
+
     # ------------------------------------------------------------ reference
 
     @app.get("/Taxes")
@@ -192,7 +198,7 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
             line, error = check_line(given, tax[1])
             if error:
                 return _error(error)
-            line["BatchNumbers"] = batches_in(given) or []
+            line["BatchNumbers"] = allocatable(so, line["ProductCode"], batches_in(given) or [])
             so["Lines"].append(line)
         error = totals(so, b)
         if error:
@@ -240,7 +246,7 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
         line, error = check_line(b, so["Tax"]["TaxRate"])
         if error:
             return _error(error)
-        line["BatchNumbers"] = batches_in(b) or []
+        line["BatchNumbers"] = allocatable(so, line["ProductCode"], batches_in(b) or [])
         so["Lines"].append(line)
         totals(so)
         so["Modified"] = dt.date.today()
@@ -259,6 +265,8 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
         b, bad = body()
         if bad:
             return bad
+        if (b.get("Guid") or "").lower() != line_guid.lower():  # as Unleashed: the line's Guid in the body too
+            return _error("Object line guid and parameter line guid do not match.")
         given = dict(b, Product={"ProductCode": line["ProductCode"]})
         given.setdefault("UnitPrice", line["UnitPrice"])
         changed, error = check_line(given, so["Tax"]["TaxRate"])
@@ -269,7 +277,7 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
             return _error("Each batch needs a Number and a Quantity")
         line.update({k: changed[k] for k in ("OrderQuantity", "UnitPrice", "LineTotal", "LineTax", "Comments")})
         if "BatchNumbers" in b:
-            line["BatchNumbers"] = batches
+            line["BatchNumbers"] = allocatable(so, line["ProductCode"], batches)
         totals(so)
         so["Modified"] = dt.date.today()
         return jsonify(serialize_so(ds, so))
@@ -412,6 +420,8 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
         b, bad = body()
         if bad:
             return bad
+        if (b.get("Guid") or "").lower() != line_guid.lower():  # as Unleashed: the line's Guid in the body too
+            return _error("Object line guid and parameter line guid do not match.")
         for field in ("OrderQuantity", "LineTotal", "LineTax"):
             if b.get(field) is None:
                 return _error(f"{field} is required")

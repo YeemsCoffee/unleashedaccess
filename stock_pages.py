@@ -8,7 +8,7 @@ from flask import abort, current_app, flash, redirect, render_template, request,
 
 from dashboard import _csv, _csv_url, _ext, _person, _range_args, _round, _wants_csv, bp, reports
 import dashboard
-from order_pages import _batch_stock, _batches_typed, _blocked, _done, _number, _saved
+from order_pages import _batch_stock, _batch_stock_problem, _batches_typed, _blocked, _done, _number, _saved
 from stock_counts import CountError, differences
 from unleashed.client import UnleashedError
 from unleashed.stock_writes import (OPEN_TRANSFERS, StockWriteError, adjustment_reasons, complete_transfer_with_batches,
@@ -378,8 +378,9 @@ def _transfer_form(found=None, form=None, error=None, status=200):
 
 
 def _batch_problem(t, products, completing):
-    """Why the batches given on a transfer's lines can't be used, or None. Completing it, every
-    line of a product tracked by batch needs them."""
+    """Why the batches given on a transfer's lines can't be used, or None: each has to be in the
+    warehouse it comes from, with that much. Completing it, every line of a product tracked by
+    batch needs them."""
     tracked = {p["code"] for p in products if p.get("batch")}
     for l in t["lines"]:
         if l["batches"] and l["product_code"] not in tracked:
@@ -390,7 +391,7 @@ def _batch_problem(t, products, completing):
         if l["batches"] and abs(given - (l["qty"] or 0)) > 1e-6:
             return (f"The batches for {l['product_code']} add up to {given:g}, not the {l['qty']:g} it moves. Change a "
                     "batch's quantity or the line's, so they match.")
-    return None
+    return _batch_stock_problem(t["source"], t["lines"])
 
 
 def _keep_batches(made, lines):

@@ -25,8 +25,8 @@
   {% for l in tracked %}
   <h2>Batches of {{ l.product_code }} ({{ l.qty|qty }})</h2>
   {% set have = available[l.guid] %}
-  {% if not have %}<p class="recon recon-warn">! Unleashed has no batches of {{ l.product_code }} in stock here. Type the batch numbers if you
-    know them.</p>{% endif %}
+  {% if not have %}<p class="recon recon-warn">! Unleashed has no batches of {{ l.product_code }} in stock here, so it can't go out
+    until some are received or moved in.</p>{% endif %}
   <div data-order-batches>
     <datalist id="batches-{{ l.guid }}">{% for b in have %}<option value="{{ b.number }}">{{ b.qty|qty }} left{{ (', expires ' ~ (b.expiry|d)) if b.expiry }}</option>{% endfor %}</datalist>
     {% for c in chosen[l.guid] %}

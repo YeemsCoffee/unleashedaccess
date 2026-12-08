@@ -735,6 +735,81 @@ class OrderPageTests(unittest.TestCase):
         self.assertEqual(self.c.get(f"/sales/{number}/slip").status_code, 200)
         self.assertEqual(self.c.get("/sales/SO-NOPE/slip").status_code, 404)
 
+    def test_a_sales_order_line_is_changed_with_its_guid_in_the_body(self):
+        # As Unleashed: a line changed without its Guid in the body is refused, with its words.
+        res = self._post("/sales/new", customer="WHSL-01", warehouse="GDN", order_date=TODAY.isoformat(),
+                         line_guid=[""], product=["SYR-VAN-750"], qty=["2"], price=["26"])
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        so = next(o for o in self.ds.sales_orders if o["OrderNumber"] == number)
+        line = self.ds.lines_with_guids(so)[0]
+        client = self.app.extensions["unleashed"]["client"]
+        with self.assertRaisesRegex(UnleashedError, "Object line guid and parameter line guid do not match"):
+            client.put(f"SalesOrders/{so['Guid']}/Lines/{line['Guid']}", {"OrderQuantity": 3, "UnitPrice": 26})
+        # Core sends it: a change to the line is kept.
+        page = self.c.get(f"/sales/{number}/edit").get_data(as_text=True)
+        guid = re.findall(r'name="line_guid" value="([^"]+)"', page)[0]
+        self._post(f"/sales/{number}/edit", warehouse="GDN", order_date=TODAY.isoformat(), line_guid=[guid],
+                   product=["SYR-VAN-750"], qty=["3"], price=["26"])
+        self.assertEqual(self.reports.sales_order(number)["lines"][0]["qty"], 3)
+        # A line's batches show only when asked for (serialBatch=true), as in Unleashed.
+        plain = client.get(f"SalesOrders/{so['Guid']}")
+        self.assertNotIn("BatchNumbers", plain["SalesOrderLines"][0])
+        self.assertIn("BatchNumbers", client.get(f"SalesOrders/{so['Guid']}", {"serialBatch": "true"})["SalesOrderLines"][0])
+
+    def test_batches_not_in_stock_are_refused_everywhere(self):
+        there = {b["Number"]: b["Quantity"] for b in self.ds.batches
+                 if b["ProductCode"] == "CRM-HVY-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] > 0}
+        first, have = sorted(there.items())[0]
+        # A sales order: a batch that isn't there, or more than a batch has, isn't saved.
+        for batch, qty, said in (("NOPE-1", 1, "Batch NOPE-1 of CRM-HVY-HG isn&#39;t in stock in GDN"),
+                                 (first, have + 1, f"Batch {first} of CRM-HVY-HG has only {have:g} in GDN")):
+            bad = self.c.post("/sales/new", data={"customer": "WHSL-01", "warehouse": "GDN", "order_date": TODAY.isoformat(),
+                                                  "line_guid": [""], "product": ["CRM-HVY-HG"], "qty": [f"{qty:g}"],
+                                                  "price": ["28"], "batches": [json.dumps([[batch, qty]])]})
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn(said, bad.get_data(as_text=True))
+        # Two lines taking the same batch count together.
+        both = self.c.post("/sales/new", data={"customer": "WHSL-01", "warehouse": "GDN", "order_date": TODAY.isoformat(),
+                                               "line_guid": ["", ""], "product": ["CRM-HVY-HG", "CRM-HVY-HG"],
+                                               "qty": [f"{have:g}", "1"], "price": ["28", "28"],
+                                               "batches": [json.dumps([[first, have]]), json.dumps([[first, 1]])]})
+        self.assertIn(f"has only {have:g} in GDN", both.get_data(as_text=True))
+        self.assertEqual([o for o in self.ds.sales_orders if o["CustomerCode"] == "WHSL-01" and o["OrderDate"] == TODAY
+                          and o["OrderStatus"] == "Parked" and any(l["ProductCode"] == "CRM-HVY-HG" for l in o["Lines"])], [])
+        # Assigning them on an order made without: refused, nothing put on the order.
+        res = self._post("/sales/new", customer="WHSL-01", warehouse="GDN", order_date=TODAY.isoformat(),
+                         line_guid=[""], product=["CRM-HVY-HG"], qty=["1"], price=["28"])
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        cream = self.reports.sales_order(number)["lines"][0]["guid"]
+        bad = self.c.post(f"/sales/{number}/batches", data={f"batch-{cream}": "NOPE-1", f"batch-qty-{cream}": "1"})
+        self.assertIn("isn&#39;t in stock in GDN", bad.get_data(as_text=True))
+        bad = self.c.post(f"/sales/{number}/complete", data={f"batch-{cream}": "NOPE-1", f"batch-qty-{cream}": "1"})
+        self.assertIn("isn&#39;t in stock in GDN", bad.get_data(as_text=True))
+        held = next(o for o in self.ds.sales_orders if o["OrderNumber"] == number)
+        self.assertEqual((held["OrderStatus"], held["Lines"][0]["BatchNumbers"]), ("Parked", []))
+        # One that is there is assigned, and read back.
+        self._post(f"/sales/{number}/batches", **{f"batch-{cream}": first, f"batch-qty-{cream}": "1"})
+        self.assertEqual([(b["Number"], b["Quantity"]) for b in held["Lines"][0]["BatchNumbers"]], [(first, 1)])
+        # A transfer: a batch not in the warehouse it comes from isn't saved.
+        bad = self.c.post("/transfers/new", data={"source": "COM", "destination": "GDN", "product": ["CRM-HVY-HG"],
+                                                  "qty": ["1"], "line_guid": [""], "line_comment": [""],
+                                                  "batches": [json.dumps([[first, 1]])], "then": "park"})
+        self.assertIn(f"Batch {first} of CRM-HVY-HG isn&#39;t in stock in COM (it&#39;s in GDN)", bad.get_data(as_text=True))
+        self.assertEqual(self.ds.transfers, [])
+        # An adjustment: a batch taken out has to be there; one put in can be new.
+        from unleashed.stock_writes import StockWriteError, create_adjustment
+        client = self.app.extensions["unleashed"]["client"]
+        adjustments = len(self.ds.stock_adjustments)
+        with self.assertRaisesRegex(StockWriteError, "Batch NOPE-2 of CRM-HVY-HG isn't in stock in GDN"):
+            create_adjustment(client, {"warehouse": "GDN", "reason": "Expired", "lines": [
+                {"product_code": "CRM-HVY-HG", "change": 0, "value_change": 0,
+                 "batches": [{"number": "NOPE-2", "change": -1}, {"number": first, "change": 1}]}]})
+        self.assertEqual(len(self.ds.stock_adjustments), adjustments)
+        create_adjustment(client, {"warehouse": "GDN", "reason": "Found", "lines": [
+            {"product_code": "CRM-HVY-HG", "change": 1, "value_change": 9,
+             "batches": [{"number": "NEW-9", "change": 1, "expiry": TODAY + dt.timedelta(days=9)}]}]})
+        self.assertEqual(len(self.ds.stock_adjustments), adjustments + 1)
+
     def test_products_are_added_copied_changed_removed_and_brought_back(self):
         listed = self.c.get("/products").get_data(as_text=True)
         for text in ("Oat Milk Barista 32 oz", "+ New product", "Removed products", ">Copy<", ">Edit<"):
@@ -1584,6 +1659,14 @@ class OrderPageTests(unittest.TestCase):
         self.assertIn("<option>Damaged</option>", form)
         self.assertIn("tracked by batch: choose the batch", self.c.post(f"/purchases/{number}/return", data={
             "qty-CRM-HVY-HG-0": "1", "complete": "1"}).get_data(as_text=True))
+        # A batch that isn't there, or hasn't that much, doesn't go back: nothing is made.
+        for batch, qty, said in (("NOPE-1", "1", "Batch NOPE-1 of CRM-HVY-HG isn&#39;t in stock in GDN"),
+                                 ("CR-9", "4", None)):
+            bad = self.c.post(f"/purchases/{number}/return", data={
+                "qty-CRM-HVY-HG-0": qty, "price-CRM-HVY-HG-0": "9.5", "batch-CRM-HVY-HG-0": batch,
+                "batch-qty-CRM-HVY-HG-0": "5" if said is None else qty, "complete": "1"}).get_data(as_text=True)
+            self.assertIn(said or "add up to 5", bad)
+        self.assertEqual(getattr(self.ds, "supplier_returns", []), [])
         before = (self.ds.stock_as_at("MILK-WHL-GAL")[0], self.ds.stock_as_at("CRM-HVY-HG")[0])
         res = self._post(f"/purchases/{number}/return", date=TODAY.isoformat(), reference="RMA-1", complete="1", **{
             "qty-MILK-WHL-GAL-0": "2", "price-MILK-WHL-GAL-0": "4.2", "reason-MILK-WHL-GAL-0": "Damaged",

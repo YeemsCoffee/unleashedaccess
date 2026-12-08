@@ -254,8 +254,8 @@ class UnleashedClient:
     def post(self, endpoint, body=None, params=None):
         return self._write("POST", endpoint, body, params)
 
-    def put(self, endpoint, body):
-        return self._write("PUT", endpoint, body)
+    def put(self, endpoint, body, params=None):
+        return self._write("PUT", endpoint, body, params)
 
     def delete(self, endpoint):
         return self._write("DELETE", endpoint, None)

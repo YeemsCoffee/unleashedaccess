@@ -1039,8 +1039,11 @@ function fromTemplate(id, values) {
     note.classList.remove("due-late");
     if (!qty) {
       note.textContent = "Enter the quantity, and its batches are filled in.";
-    } else if (!have && !given) {
-      note.textContent = "No batches of this in stock " + where + ". Type the batch numbers if you know them.";
+    } else if (!have) {
+      note.textContent = "No batches of this in stock " + where + ", so it can't go out. Receive or move some in first.";
+      note.classList.add("due-late");
+    } else if (over(box, code)) {
+      note.textContent = over(box, code);
       note.classList.add("due-late");
     } else if (Math.abs(given - qty) > 1e-6) {
       note.textContent = "The batches add up to " + plain(given) + " of the " + plain(qty) + " on the line." +
@@ -1053,13 +1056,16 @@ function fromTemplate(id, values) {
       note.textContent = "✓ The batches cover all " + plain(qty) + ".";
     }
   }
-  // A batch asked for more of than it has in stock where the order ships from.
+  // A batch that isn't in stock where it goes out from, or asked for more of than it has (it
+  // can't be saved: Core checks again with Unleashed).
   function over(box, code) {
     var left = {};
     here(code).forEach(function (b) { left[b.number] = (left[b.number] || 0) + b.qty; });
     var asked = {};
     read(box).forEach(function (r) { if (r[0]) asked[r[0]] = (asked[r[0]] || 0) + r[1]; });
-    var name = Object.keys(asked).filter(function (n) { return n in left && asked[n] > left[n] + 1e-6; })[0];
+    var missing = Object.keys(asked).filter(function (n) { return !(n in left); })[0];
+    if (missing) return "Batch " + missing + " isn't in stock " + where + ": pick one from the list.";
+    var name = Object.keys(asked).filter(function (n) { return asked[n] > left[n] + 1e-6; })[0];
     return name ? "Batch " + name + " has only " + plain(left[name]) + " in stock here." : "";
   }
   function batchRow(box, code, number, qty) {

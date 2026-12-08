@@ -176,6 +176,8 @@ class Syncer:
                     if endpoint == "PurchaseOrders":
                         window -= dt.timedelta(days=self.po_lookback_days)
                     params = {"startDate": window.isoformat()}
+                if endpoint == "SalesOrders":  # its lines' batches show only when asked for
+                    params = dict(params, serialBatch="true")
                 fetched = self._fetch(endpoint, params, counts)
                 if fetched is None:
                     continue

@@ -184,7 +184,7 @@ def create_mock_app(api_id=MOCK_API_ID, api_key=MOCK_API_KEY, today=None):
     def sales_orders(page_or_guid="1"):
         if not page_or_guid.isdigit():
             so = next((s for s in ds.sales_orders if s["Guid"] == page_or_guid), None)
-            return (jsonify(_sales_order(ds, so)) if so
+            return (jsonify(_sales_order(ds, so, _serial_batch())) if so
                     else (jsonify({"description": "Sales order not found"}), 404))
         start, end = _date_arg("startDate"), _date_arg("endDate")
         statuses = _statuses()
@@ -194,7 +194,7 @@ def create_mock_app(api_id=MOCK_API_ID, api_key=MOCK_API_KEY, today=None):
                  and (not statuses or s["OrderStatus"].lower() in statuses)
                  and _match(s["CustomerCode"], "customerCode", exact=True)
                  and _match(s["OrderNumber"], "orderNumber")]
-        return _paged([_sales_order(ds, s) for s in items], int(page_or_guid))
+        return _paged([_sales_order(ds, s, _serial_batch()) for s in items], int(page_or_guid))
 
     # ------------------------------------------------------------ production
 
@@ -534,7 +534,12 @@ def _purchase_order(ds, po):
     }
 
 
-def _sales_order(ds, so):
+def _serial_batch():
+    """Whether a GET asked for lines' batches: Unleashed shows them only with serialBatch=true."""
+    return request.args.get("serialBatch", "").lower() == "true"
+
+
+def _sales_order(ds, so, batches=True):
     tax = so.get("Tax") or {"TaxCode": "NONE", "TaxRate": 0.0}
     lines = []
     for i, l in enumerate(ds.lines_with_guids(so), 1):
@@ -544,7 +549,8 @@ def _sales_order(ds, so):
             "LineTotal": l["LineTotal"], "LineTax": l.get("LineTax", 0.0), "TaxRate": tax["TaxRate"],
             "BCUnitPrice": l["UnitPrice"], "BCLineTotal": l["LineTotal"], "Comments": l.get("Comments"),
             "AverageLandedPriceAtTimeOfSale": l.get("AverageLandedPriceAtTimeOfSale"),
-            "BatchNumbers": [{"Number": b["Number"], "Quantity": b["Quantity"]} for b in l.get("BatchNumbers") or []],
+            **({"BatchNumbers": [{"Number": b["Number"], "Quantity": b["Quantity"]} for b in l.get("BatchNumbers") or []]}
+               if batches else {}),
         })
     tax_total = so.get("TaxTotal", 0.0)
     return {

@@ -318,6 +318,8 @@ def register(app, ds, ms, body_date, ms_date_in, product_ref, warehouse_ref, pag
         line = next((x for x in t["Lines"] if x["Guid"].lower() == line_guid.lower()), None)
         if line is None:
             return _error("Line not found", 404)
+        if ((request.get_json(silent=True) or {}).get("Guid") or "").lower() != line_guid.lower():
+            return _error("Object line guid and parameter line guid do not match.")
         _, problem = transfer_line(request.get_json(silent=True) or {}, line)
         if problem:
             return _error(problem)

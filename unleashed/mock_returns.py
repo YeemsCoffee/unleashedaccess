@@ -282,6 +282,8 @@ def register(app, ds, ms, body_date, ms_date_in, product_ref, customer_ref, supp
         b, bad = body()
         if bad:
             return bad
+        if (b.get("Guid") or "").lower() != line_guid.lower():  # as Unleashed: the line's Guid in the body too
+            return _error("Object line guid and parameter line guid do not match.")
         qty = b.get("PurchaseUnitReturnQuantity")
         if qty is not None and (float(qty) < 0 or float(qty) > line["OrderQuantity"] + 1e-9):
             return _error(f"Return quantity for {line['ProductCode']} can't be more than was ordered")

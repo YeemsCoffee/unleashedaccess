@@ -592,6 +592,13 @@ each warehouse holds is read from Unleashed itself when one is made, not from th
   or completed now. An open transfer can be edited, completed (the stock moves, at average
   cost) or deleted. The sync copies transfers too (all of them the first time, then what
   changed, as their API only filters by change date).
+- **Batches have to be in stock**: wherever batches go out (sales orders, assigning batches,
+  completing, transfers, supplier returns, and adjustments taking stock out) each batch has
+  to be in Unleashed, in that warehouse, with that much in stock (the same batch on several
+  lines counted together). The forms say so as it's typed, and Core checks again with
+  Unleashed before sending anything, because Unleashed itself accepts a batch it doesn't
+  have without a word and allocates nothing. Receiving, and adjustments or counts putting
+  stock in, can still make a new batch.
 - **Batches on transfers**: a product tracked by batch shows its batches under its line as
   soon as it's picked, first expiring first from the "from" warehouse, to change or split,
   as on a sales order; it can't be completed without them. Unleashed's API dropped batches

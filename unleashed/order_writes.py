@@ -209,15 +209,61 @@ def _status(doc):
     return doc.get("OrderStatus") or ""
 
 
+# A sales order's lines show their batches only when asked for them (GET ...?serialBatch=true).
+SERIAL_BATCH = {"serialBatch": "true"}
+
+
 def _get(client, endpoint, guid):
     client.clear_cache()
     try:
-        doc = client.get(f"{endpoint}/{guid}")
+        doc = client.get(f"{endpoint}/{guid}", SERIAL_BATCH if endpoint == "SalesOrders" else None)
     except UnleashedError as e:
         if e.status_code == 404:
             return None
         raise
     return doc if isinstance(doc, dict) and doc.get("Guid") else None
+
+
+# ---------------------------------------------------------------- batches in stock
+
+def batch_levels(client, codes):
+    """{(warehouse, product code, batch number): (quantity, expiry)} in stock now, read from
+    Unleashed itself, for `codes`."""
+    client.clear_cache()
+    out = {}
+    for b in client.get_all("BatchNumbers", {}):
+        code = b.get("ProductCode") or (b.get("Product") or {}).get("ProductCode")
+        if code not in codes:
+            continue
+        w = b.get("WarehouseCode") or b.get("Warehouse")
+        w = w.get("WarehouseCode") if isinstance(w, dict) else w
+        number = b.get("Number") or b.get("BatchNumber")
+        qty, expiry = out.get((w, code, number), (0.0, None))
+        out[(w, code, number)] = (qty + float(b.get("Quantity") or 0), expiry or b.get("ExpiryDate"))
+    return out
+
+
+def batch_shortfall(client, warehouse, wanted, levels=None):
+    """Why batches can't be taken out of `warehouse`, in words, or None: `wanted` [(product code,
+    batch number, quantity)], the same batch on several lines counted together. A batch must be
+    in Unleashed, in that warehouse, with that much in stock. (Unleashed itself takes a batch it
+    doesn't have without a word, and allocates nothing.)"""
+    need = {}
+    for code, number, qty in wanted:
+        if number:
+            need[(code, number)] = need.get((code, number), 0.0) + float(qty or 0)
+    if not need:
+        return None
+    levels = levels if levels is not None else batch_levels(client, {code for code, _ in need})
+    for (code, number), qty in need.items():
+        have = levels.get((warehouse, code, number), (0.0, None))[0]
+        if have <= TOLERANCE:
+            elsewhere = sorted(w for (w, c, n), (q, _) in levels.items() if c == code and n == number and q > TOLERANCE)
+            return (f"Batch {number} of {code} isn't in stock in {warehouse}"
+                    + (f" (it's in {', '.join(elsewhere)})" if elsewhere else "") + ". Choose a batch that's there.")
+        if have + TOLERANCE < qty:
+            return f"Batch {number} of {code} has only {have:g} in {warehouse}, not {qty:g}. Take the rest from another batch."
+    return None
 
 
 # ---------------------------------------------------------------- sales orders
@@ -342,7 +388,7 @@ def _change_lines(client, path, current, wanted, rate, taxable, sales):
         if abs((old.get("OrderQuantity") or 0) - l["qty"]) <= TOLERANCE and \
                 abs((old.get("UnitPrice") or 0) - l["unit_price"]) <= 0.00005 and (comments or None) == (old.get("Comments") or None):
             continue
-        body = {"OrderQuantity": l["qty"], "UnitPrice": l["unit_price"], "LineTotal": l["line_total"],
+        body = {"Guid": l["guid"], "OrderQuantity": l["qty"], "UnitPrice": l["unit_price"], "LineTotal": l["line_total"],
                 "LineTax": l["line_tax"], "DiscountRate": old.get("DiscountRate") or 0,
                 "Comments": comments or None}
         if not sales:
@@ -371,17 +417,24 @@ def set_sales_batches(client, guid, batches, current=None):
         if abs(sum(b["qty"] for b in chosen) - (line.get("OrderQuantity") or 0)) > TOLERANCE:
             raise OrderError(f"The batches for {code} add up to {sum(b['qty'] for b in chosen):g}, "
                              f"not the {line.get('OrderQuantity'):g} on the order.")
+    warehouse = (current.get("Warehouse") or {}).get("WarehouseCode")
+    problem = batch_shortfall(client, warehouse, [((lines[g].get("Product") or {}).get("ProductCode"), b["number"], b["qty"])
+                                                  for g, chosen in (batches or {}).items() for b in chosen])
+    if problem:
+        raise OrderError(problem)
     for line_guid, chosen in (batches or {}).items():
         line = lines[line_guid]
+        # The line's Guid goes in the body as well as the URI, or Unleashed refuses it ("Object line
+        # guid and parameter line guid do not match").
         client.put(f"SalesOrders/{guid}/Lines/{line_guid}", {
-            "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
+            "Guid": line_guid, "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
             "DiscountRate": line.get("DiscountRate") or 0, "Comments": line.get("Comments"),
-            "BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]})
+            "BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]}, SERIAL_BATCH)
     ready = _get(client, "SalesOrders", guid) or {}
     if batches:
         for l in ready.get("SalesOrderLines") or []:
             chosen = batches.get(l.get("Guid"))
-            if chosen and "BatchNumbers" in l and sorted(
+            if chosen and sorted(
                     (b.get("Number"), round(float(b.get("Quantity") or 0), 3)) for b in l.get("BatchNumbers") or []) != \
                     sorted((b["number"], round(b["qty"], 3)) for b in chosen):
                 raise OrderError(f"Unleashed didn't keep the batches for {(l.get('Product') or {}).get('ProductCode')} "
@@ -562,7 +615,7 @@ def receive_purchase_order(client, guid, receipts, complete=False):
                                             for b in r["batches"]]
         path = f"PurchaseOrders/{guid}/Lines/{line_guid}"
         if not in_purchase_unit(line):
-            client.put(path, {"OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
+            client.put(path, {"Guid": line_guid, "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
                               "ReceiptQuantity": r["qty"], **extra})
             continue
         # A line in a purchasing unit. The reference says a new line's quantities are read in that
@@ -570,10 +623,10 @@ def receive_purchase_order(client, guid, receipts, complete=False):
         # unit, read the line back, and if Unleashed took them as stock units (the order quantity
         # moved), send them in stock units instead, which also puts the order quantity back.
         per = float(line.get("OrderQuantity") or 0) / ordered(line)  # stock units in one, from the line itself
-        client.put(path, {"OrderQuantity": ordered(line), "UnitPrice": round(_price(line), 4),
+        client.put(path, {"Guid": line_guid, "OrderQuantity": ordered(line), "UnitPrice": round(_price(line), 4),
                           "ReceiptQuantity": r["qty"], **extra})
         if not _received_as(_line(client, guid, line_guid), line, r["qty"]):
-            client.put(path, {"OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
+            client.put(path, {"Guid": line_guid, "OrderQuantity": line.get("OrderQuantity"), "UnitPrice": line.get("UnitPrice"),
                               "ReceiptQuantity": round(r["qty"] * per, 4), **extra})
             if not _received_as(_line(client, guid, line_guid), line, r["qty"]):
                 raise OrderError(f"Unleashed didn't keep the quantity received for {code} on {number} "
@@ -728,12 +781,13 @@ def _return_lines_by_product(doc):
     return out
 
 
-def create_supplier_return(client, po_number, ret, complete=False):
+def create_supplier_return(client, po_number, ret, complete=False, warehouse=None):
     """Send stock from a completed purchase order back to its supplier. `ret`: {"date",
     "reference", "comments", "lines": {(product code, nth on the order): {"qty", "price",
     "reason", "batches": [{"number", "qty"}]}}}; lines not given aren't returned. Unleashed
     makes the return from the order (parked), then each line's quantity, price and reason,
-    and the batches, are set and read back before it's completed (if asked)."""
+    and the batches, are set and read back before it's completed (if asked). With `warehouse`
+    (the order's), the batches are checked to be there, with that much, before anything's made."""
     going = {k: v for k, v in ret["lines"].items() if v["qty"] > 0}
     if not going:
         raise OrderError("Enter how much of at least one product goes back.")
@@ -741,6 +795,11 @@ def create_supplier_return(client, po_number, ret, complete=False):
         if v.get("batches") and abs(sum(b["qty"] for b in v["batches"]) - v["qty"]) > TOLERANCE:
             raise OrderError(f"The batches for {code} add up to {sum(b['qty'] for b in v['batches']):g}, "
                              f"not the {v['qty']:g} going back.")
+    if warehouse:
+        problem = batch_shortfall(client, warehouse, [(code, b["number"], b["qty"]) for (code, _), v in going.items()
+                                                      for b in v.get("batches") or []])
+        if problem:
+            raise OrderError(problem)
     made = client.post("SupplierReturns", {"PurchaseOrder": {"OrderNumber": po_number}})
     guid = made.get("Guid") if isinstance(made, dict) else None
     if not guid:
@@ -765,7 +824,7 @@ def create_supplier_return(client, po_number, ret, complete=False):
             if v["qty"] > (line.get("OrderQuantity") or 0) + TOLERANCE:
                 raise OrderError(f"{key[0]}: only {line.get('OrderQuantity'):g} were ordered.")
             client.put(f"SupplierReturns/{guid}/Lines/{line.get('Guid')}", {
-                "PurchaseUnitReturnQuantity": v["qty"], "ReturnPrice": v["price"],
+                "Guid": line.get("Guid"), "PurchaseUnitReturnQuantity": v["qty"], "ReturnPrice": v["price"],
                 "ReturnCost": line.get("ReturnCost"), "ReturnReason": v.get("reason") or "Return",
                 "ReturnToSupplier": True, "Comments": line.get("Comments")})
         batches = [{"Product": {"ProductCode": code}, "Batches": [{"BatchNumber": b["number"], "Quantity": b["qty"]}
