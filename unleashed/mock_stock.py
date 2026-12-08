@@ -21,8 +21,12 @@ quantity and value in the warehouse, as the reference's examples show ("Found 2 
 2 and 97.271; "Lost 2 somewhere": -2 and -18.884); there are no other change fields. What the
 reference doesn't say is assumed: stock can't be taken below zero; stock taken out with no
 value given leaves at average cost; a batch-tracked product's BatchNumbers give each batch's
-signed change, adding up to NewQuantity. A transfer moves stock at average cost, a
-batch-tracked product's batches soonest expiring first; it records when it completed in LastModifiedOn.
+signed change, adding up to NewQuantity. A transfer moves stock at average cost; a
+batch-tracked product's line has to carry batches adding up to it, or completing it is refused with
+Unleashed's words ("The batch number quantity and the transfer quantity must match."). Unleashed's
+reference lists no batch field on a transfer's lines: they're taken here as BatchNumbers [{Number,
+Quantity}], as on its other lines, until the sandbox says otherwise. It records when it completed in
+LastModifiedOn.
 """
 import datetime as dt
 import uuid
@@ -201,6 +205,13 @@ def register(app, ds, ms, body_date, ms_date_in, product_ref, warehouse_ref, pag
             return None, "TransferQuantity must be greater than zero"
         line = existing if existing is not None else {"Guid": str(uuid.uuid4()), "ProductCode": code}
         line.update({"Quantity": qty, "Comments": l.get("Comments") or None})
+        if "BatchNumbers" in l:  # assumed, as on Unleashed's other lines (its reference lists none here)
+            batches = []
+            for b in l.get("BatchNumbers") or []:
+                if not (b.get("Number") or "").strip() or b.get("Quantity") is None:
+                    return None, "Each batch needs a Number and a Quantity"
+                batches.append({"Number": b["Number"].strip(), "Quantity": float(b["Quantity"])})
+            line["BatchNumbers"] = batches
         return line, None
 
     def warehouses_from(body, t=None):
@@ -349,25 +360,25 @@ def register(app, ds, ms, body_date, ms_date_in, product_ref, warehouse_ref, pag
             code = l["ProductCode"]
             if ds.stock_in(code, t["Source"])[0] + 1e-9 < l["Quantity"]:
                 return _error(f"Not enough stock of {code} in {t['Source']} to complete the transfer")
-            if code in BATCH_TRACKED and sum(b["Quantity"] for b in ds.batches if b["ProductCode"] == code
-                                             and b["WarehouseCode"] == t["Source"]) + 1e-9 < l["Quantity"]:
-                return _error(f"Not enough batches of {code} in {t['Source']} to complete the transfer")
+            if code in BATCH_TRACKED:
+                # As Unleashed: a product tracked by batch moves the batches on its line, all of it.
+                given = l.get("BatchNumbers") or []
+                if abs(sum(b["Quantity"] for b in given) - l["Quantity"]) > 1e-9:
+                    return _error("The batch number quantity and the transfer quantity must match.")
+                for b in given:
+                    have = ds.find_batch(code, t["Source"], b["Number"])
+                    if have is None or have["Quantity"] + 1e-9 < b["Quantity"]:
+                        return _error(f"Batch {b['Number']} of {code} doesn't have {b['Quantity']:g} in {t['Source']}")
         for l in t["Lines"]:
             code = l["ProductCode"]
             l["SourceBefore"] = ds.stock_in(code, t["Source"])[0]
             l["DestinationBefore"] = ds.stock_in(code, t["Destination"])[0]
             l["Cost"] = round(ds.average_cost(code), 4)
             ds.shift_stock(ds.today, code, l["Quantity"], t["Source"], t["Destination"])
-            if code in BATCH_TRACKED:  # soonest expiring first
-                left = l["Quantity"]
-                for b in sorted((b for b in ds.batches if b["ProductCode"] == code and b["WarehouseCode"] == t["Source"]
-                                 and b["Quantity"] > 0), key=lambda b: (b["ExpiryDate"] or dt.date.max, b["Number"])):
-                    take = min(left, b["Quantity"])
-                    b["Quantity"] -= take
-                    ds.add_batch(code, t["Destination"], b["Number"], take, b["ExpiryDate"])
-                    left -= take
-                    if left <= 1e-9:
-                        break
+            for given in l.get("BatchNumbers") or [] if code in BATCH_TRACKED else []:
+                b = ds.find_batch(code, t["Source"], given["Number"])
+                b["Quantity"] -= given["Quantity"]
+                ds.add_batch(code, t["Destination"], b["Number"], given["Quantity"], b["ExpiryDate"])
         t.update({"TransferStatus": "Completed", "DeliveryDate": ds.today, "Modified": ds.today})
         return jsonify(serialize_transfer(t))
 

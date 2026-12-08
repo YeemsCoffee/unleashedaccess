@@ -1894,20 +1894,62 @@ class StockTransactionTests(unittest.TestCase):
         self._post(f"/transfers/{number}/complete")
         self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
         after_gdn, after_com = self._batches_in("VSC-HG", "GDN"), self._batches_in("VSC-HG", "COM")
-        # Unleashed took the first expiring; Core swapped it back to the batch chosen.
+        # The batch chosen moved (sent on the transfer's line), not the first expiring: nothing to put right.
+        self.assertEqual([l.get("BatchNumbers") for l in self.ds.transfers[0]["Lines"] if l["ProductCode"] == "VSC-HG"],
+                         [[{"Number": later, "Quantity": 1.0}]])
         self.assertAlmostEqual(after_gdn.get(later, 0), before_gdn[later] - 1)
         self.assertAlmostEqual(after_gdn.get(gdn[0][1], 0), before_gdn[gdn[0][1]])
         self.assertAlmostEqual(after_com.get(later, 0), before_com.get(later, 0) + 1)
         self.assertAlmostEqual(sum(after_com.values()), sum(before_com.values()) + 1)
+        self.assertEqual(len(self.ds.stock_adjustments), adjustments)
+        self.assertIn(f"Batches moved: {later} × 1", self.c.get(f"/transfers/{number}").get_data(as_text=True))
+
+    def test_batches_unleashed_moves_otherwise_are_swapped_back(self):
+        # Should Unleashed move other batches than those sent, Core puts them right.
+        from unittest import mock
+        import unleashed.stock_writes as sw
+        self.ds.add_batch("VSC-HG", "GDN", "VSC-HG-B", 3.0, TODAY + dt.timedelta(days=30))
+        first = sorted(((b["ExpiryDate"] or dt.date.max, b["Number"]) for b in self.ds.batches
+                        if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1))[0][1]
+        real = sw.put_transfer_batches
+
+        def first_expiring_instead(client, current, batches):
+            line = next(l for l in current["TransferDetails"] if l["Product"]["ProductCode"] == "VSC-HG")
+            real(client, current, {line["Guid"]: [{"number": first, "qty": 1}]})
+
+        before_gdn = self._batches_in("VSC-HG", "GDN")
+        adjustments = len(self.ds.stock_adjustments)
+        with mock.patch.object(sw, "put_transfer_batches", first_expiring_instead):
+            res = self._post("/transfers/new", source="GDN", destination="COM", product=["VSC-HG"], qty=["1"],
+                             line_guid=[""], line_comment=[""], batches=[json.dumps([["VSC-HG-B", 1]])], then="complete")
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
+        after_gdn, after_com = self._batches_in("VSC-HG", "GDN"), self._batches_in("VSC-HG", "COM")
+        self.assertAlmostEqual(after_gdn.get("VSC-HG-B", 0), before_gdn["VSC-HG-B"] - 1)
+        self.assertAlmostEqual(after_gdn.get(first, 0), before_gdn[first])
+        self.assertAlmostEqual(after_com.get("VSC-HG-B", 0), 1)
         made = self.ds.stock_adjustments[adjustments:]
         self.assertEqual(len(made), 2)  # one in each warehouse
         for a in made:
             self.assertEqual(a["AdjustmentReason"], "Transfer batches")
             self.assertEqual([l["NewQuantity"] for l in a["Lines"]], [0])
             self.assertEqual(sum(b["Quantity"] for b in a["Lines"][0]["BatchNumbers"]), 0)
-        page = self.c.get(f"/transfers/{number}").get_data(as_text=True)
-        self.assertIn(f"Batches moved: {later} × 1", page)
-        self.assertIn("swapped them back", page)
+        self.assertIn("swapped them back", self.c.get(f"/transfers/{number}").get_data(as_text=True))
+
+    def test_a_transfer_unleashed_takes_no_batches_for_says_to_finish_it_there(self):
+        from unittest import mock
+        import unleashed.stock_writes as sw
+        first = next(b["Number"] for b in self.ds.batches
+                     if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1)
+        with mock.patch.object(sw, "put_transfer_batches", lambda client, current, batches: None):
+            res = self.c.post("/transfers/new", data={"source": "GDN", "destination": "COM", "product": ["VSC-HG"],
+                                                      "qty": ["1"], "line_guid": [""], "line_comment": [""],
+                                                      "batches": [json.dumps([[first, 1]])], "then": "complete"},
+                              follow_redirects=True)
+        html = res.get_data(as_text=True)
+        self.assertIn("wouldn&#39;t take the batches", html)
+        self.assertIn(f"VSC-HG: {first} × 1", html)
+        self.assertNotEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
 
     def test_a_transfer_of_the_first_expiring_batch_needs_no_correction(self):
         first = sorted(((b["ExpiryDate"] or dt.date.max, b["Number"]) for b in self.ds.batches

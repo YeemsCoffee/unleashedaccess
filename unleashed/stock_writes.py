@@ -257,15 +257,33 @@ def complete_transfer(client, guid):
 TRANSFER_BATCH_REASON = "Transfer batches"
 
 
+def put_transfer_batches(client, current, batches):
+    """Put the batches chosen ({line guid: [{"number", "qty"}]}) on an open transfer's lines in
+    Unleashed: the transfer sent back as it is (a field left out of a PUT is blanked), each line
+    with its batches."""
+    guid = current.get("Guid")
+    client.put(f"WarehouseStockTransfers/{guid}", {
+        "Guid": guid,
+        "SourceWarehouse": {"WarehouseCode": (current.get("SourceWarehouse") or {}).get("WarehouseCode")},
+        "DestinationWarehouse": {"WarehouseCode": (current.get("DestinationWarehouse") or {}).get("WarehouseCode")},
+        "TransferStatus": _transfer_status(current), "Comments": current.get("Comments"),
+        "TransferDetails": [
+            {"Guid": l.get("Guid"), "TransferQuantity": l.get("TransferQuantity"), "Comments": l.get("Comments"),
+             **({"BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in batches[l.get("Guid")]]}
+                if (batches or {}).get(l.get("Guid")) else {})}
+            for l in current.get("TransferDetails") or []]}, {"serialBatch": "true"})
+
+
 def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
     """Complete an open transfer moving the batches chosen in Core: `batches` {line guid:
     [{"number", "qty"}]}, every line of a product in `tracked` (codes tracked by batch) given
     batches adding up to its quantity, each with that much in the source warehouse.
 
-    Unleashed's API takes no batches on a transfer and picks them itself when it's completed. So
-    the batches are read before and after, and any it moved other than those chosen are put right
-    with a stock adjustment in each warehouse that changes no quantity or value, only which batch
-    it's in (`adjust`, default create_adjustment). Returns (the transfer as Unleashed holds it,
+    The batches are put on the transfer's lines (put_transfer_batches) and it's completed. Its
+    reference documents no batch field on a transfer, so what moved isn't taken on trust: the
+    batches in both warehouses are read before and after, and any it moved other than those chosen
+    are put right with a stock adjustment in each warehouse that changes no quantity or value, only
+    which batch it's in (`adjust`, default create_adjustment). Returns (the transfer as Unleashed holds it,
     report {"outcome": "as chosen" | "corrected" | "differs" | "none", "moved": {code: [{"number",
     "qty"}]} into the destination, "adjustments": [numbers], "note"})."""
     adjust = adjust or create_adjustment
@@ -302,7 +320,22 @@ def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
     if problem:
         raise StockWriteError(f"{problem} {number} wasn't completed: change its batches (Edit).")
 
-    done = complete_transfer(client, guid)
+    # Unleashed won't complete a transfer of a product tracked by batch without batches adding up
+    # to its quantity ("The batch number quantity and the transfer quantity must match"), though its
+    # reference lists no batch field on a transfer's lines. They're sent as Unleashed takes them on
+    # every other line that has batches (BatchNumbers: [{Number, Quantity}]); what moved is read
+    # back from the batches in stock either way, below.
+    put_transfer_batches(client, current, batches)
+    try:
+        done = complete_transfer(client, guid)
+    except UnleashedError as e:
+        if "batch" in str(e).lower():
+            raise StockWriteError(
+                f"Unleashed wouldn't take the batches for {number} through its API ({e}). Complete {number} in "
+                "Unleashed itself, choosing these batches there: "
+                + "; ".join(f"{code}: " + ", ".join(f"{n} × {q:g}" for n, q in chosen.items())
+                            for code, chosen in wanted.items()) + ".") from e
+        raise
     after = batch_levels(client, codes)
     report = {"outcome": "as chosen", "moved": {}, "adjustments": [], "note": None}
 

@@ -22,8 +22,9 @@ difference in an UNASSIGNED location and flags it.
 
 ## Built since the review
 
-- Warehouse transfers choose batches like sales orders do. Unleashed's API takes no batches
-  on transfers, so Core keeps them and corrects Unleashed's choice after completing.
+- Warehouse transfers choose batches like sales orders do. Unleashed requires batches to complete
+  one but documents no field for them; Core sends them as BatchNumbers on the lines and checks
+  what moved afterwards.
 - Receiving shows the batches already there and makes a batch number when a delivery has none.
 
 ## Phases

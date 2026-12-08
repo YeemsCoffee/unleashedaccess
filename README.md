@@ -601,13 +601,15 @@ each warehouse holds is read from Unleashed itself when one is made, not from th
   stock in, can still make a new batch.
 - **Batches on transfers**: a product tracked by batch shows its batches under its line as
   soon as it's picked, first expiring first from the "from" warehouse, to change or split,
-  as on a sales order; it can't be completed without them. Unleashed's API dropped batches
-  from transfers in 2024 (it picks them itself when one is completed), so Core keeps the
-  batches chosen (`transfer_batches`), reads the batches in both warehouses before and after
-  completing it, and if Unleashed moved others, swaps them back with a stock adjustment in
-  each warehouse ("Transfer batches") that changes no quantity or value, only the batch. The
-  transfer's page shows the batches moved; if Unleashed moved a different quantity than the
-  transfer, nothing is changed and the page says to check it.
+  as on a sales order; it can't be completed without them. Unleashed won't complete such a
+  transfer without batches adding up to it ("The batch number quantity and the transfer
+  quantity must match"), though its reference has listed no batch field on transfers since
+  2024. Core keeps the batches chosen (`transfer_batches`), puts them on the transfer's lines
+  as `BatchNumbers` (as on Unleashed's other lines) and completes it. Because that field isn't
+  documented, Core reads the batches in both warehouses before and after: if Unleashed moved
+  others, it swaps them back with a stock adjustment in each warehouse ("Transfer batches")
+  that changes no quantity or value; if Unleashed refuses the batches, nothing moves and Core
+  says to complete it in Unleashed with the batches listed.
 - **Stock counts** (+ Stock count): Unleashed's API only lists the counts made in Unleashed,
   so counts are kept in Core. Pick the warehouse and, if you like, one product group: each
   product gets a line (each batch, for a batch-tracked one) with what Unleashed says is
