@@ -15,7 +15,7 @@ difference in an UNASSIGNED location and flags it.
 |---|---|---|
 | 1 | Quality hold | Core only. Held stock is a status in Core's ledger: Core never allocates or picks it. Unleashed still counts it as available, so a sale made directly in Unleashed can take it; the nightly reconciliation flags that. |
 | 2 | Partial shipments | Test Unleashed's Sales Shipments API in the sandbox first (`tools/try_sales_shipments.py`). If it doesn't do partial dispatch cleanly, the fallback is splitting the order: complete what's picked, back-order the rest. |
-| 3 | Lot numbers | Ignored for now: no supplier lot field and no generated batch numbers. Batch-tracked products keep the batch number entered on receipt, as today, because Unleashed requires it on receipts and sales. |
+| 3 | Lot numbers | Ignored for now: no supplier lot field. Batch-tracked products keep the batch number entered on receipt, because Unleashed requires it on receipts and sales; when a delivery has none, New batch number on the receive page makes one (product code and date). |
 | 4 | Inbound staging | Stock received but not put away is a separate status in Core, never allocated. Unleashed counts it as available. No override. |
 | 5 | Scanner | Standard Zebra scanner, used as keyboard input (it types the barcode and presses Enter). Scan screens have a focused field that acts on Enter; location labels print as Code 128. |
 | 6 | Where to start | Open. |
