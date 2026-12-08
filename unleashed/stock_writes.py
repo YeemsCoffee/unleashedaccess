@@ -257,21 +257,87 @@ def complete_transfer(client, guid):
 TRANSFER_BATCH_REASON = "Transfer batches"
 
 
-def put_transfer_batches(client, current, batches):
-    """Put the batches chosen ({line guid: [{"number", "qty"}]}) on an open transfer's lines in
-    Unleashed: the transfer sent back as it is (a field left out of a PUT is blanked), each line
-    with its batches."""
-    guid = current.get("Guid")
-    client.put(f"WarehouseStockTransfers/{guid}", {
-        "Guid": guid,
+def _transfer_body(current, detail):
+    """The transfer as it is (a field left out of a PUT is blanked), each line given `detail(line)`."""
+    return {
+        "Guid": current.get("Guid"),
         "SourceWarehouse": {"WarehouseCode": (current.get("SourceWarehouse") or {}).get("WarehouseCode")},
         "DestinationWarehouse": {"WarehouseCode": (current.get("DestinationWarehouse") or {}).get("WarehouseCode")},
         "TransferStatus": _transfer_status(current), "Comments": current.get("Comments"),
-        "TransferDetails": [
-            {"Guid": l.get("Guid"), "TransferQuantity": l.get("TransferQuantity"), "Comments": l.get("Comments"),
-             **({"BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in batches[l.get("Guid")]]}
-                if (batches or {}).get(l.get("Guid")) else {})}
-            for l in current.get("TransferDetails") or []]}, {"serialBatch": "true"})
+        "TransferDetails": [{"Guid": l.get("Guid"), "TransferQuantity": l.get("TransferQuantity"),
+                             "Comments": l.get("Comments"), **detail(l)} for l in current.get("TransferDetails") or []]}
+
+
+def _batches_on_lines(client, current, batches, expiry):
+    """Each line changed by itself (PUT .../Lines/{line}), with BatchNumbers [{Number, Quantity}]."""
+    guid = current.get("Guid")
+    for l in current.get("TransferDetails") or []:
+        chosen = (batches or {}).get(l.get("Guid"))
+        if chosen:
+            client.put(f"WarehouseStockTransfers/{guid}/Lines/{l.get('Guid')}", {
+                "Guid": l.get("Guid"), "TransferQuantity": l.get("TransferQuantity"), "Comments": l.get("Comments"),
+                "BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]}, {"serialBatch": "true"})
+
+
+def _batches_tracked(client, current, batches, expiry):
+    """POST .../ProductTracking {ProductBatches}, as Unleashed takes a supplier return's batches."""
+    by_product = {}
+    for l in current.get("TransferDetails") or []:
+        for b in (batches or {}).get(l.get("Guid")) or []:
+            by_product.setdefault((l.get("Product") or {}).get("ProductCode"), []).append(b)
+    client.post(f"WarehouseStockTransfers/{current.get('Guid')}/ProductTracking", {"ProductBatches": [
+        {"Product": {"ProductCode": code}, "Batches": [{"BatchNumber": b["number"], "Quantity": b["qty"]} for b in chosen]}
+        for code, chosen in by_product.items()]})
+
+
+def _batch_on_each_line(client, current, batches, expiry):
+    """The transfer with each line's single batch as BatchNumber and ExpiryDate (the fields its
+    lines had before 2024); only when every line has one batch."""
+    if any(len(chosen) > 1 for chosen in (batches or {}).values()):
+        raise StockWriteError("a line has more than one batch")
+
+    def detail(l):
+        chosen = (batches or {}).get(l.get("Guid"))
+        if not chosen:
+            return {}
+        code = (l.get("Product") or {}).get("ProductCode")
+        e = expiry.get((code, chosen[0]["number"]))
+        return {"BatchNumber": chosen[0]["number"], **({"ExpiryDate": body_date(parse_date(e))} if e else {})}
+    client.put(f"WarehouseStockTransfers/{current.get('Guid')}", _transfer_body(current, detail), {"serialBatch": "true"})
+
+
+def _batch_numbers_named(client, current, batches, expiry):
+    """The transfer with BatchNumbers [{BatchNumber, Quantity, ExpiryDate}] on its lines."""
+    def detail(l):
+        chosen = (batches or {}).get(l.get("Guid"))
+        code = (l.get("Product") or {}).get("ProductCode")
+        return {"BatchNumbers": [{"BatchNumber": b["number"], "Quantity": b["qty"],
+                                  **({"ExpiryDate": body_date(parse_date(expiry[(code, b["number"])]))}
+                                     if expiry.get((code, b["number"])) else {})} for b in chosen]} if chosen else {}
+    client.put(f"WarehouseStockTransfers/{current.get('Guid')}", _transfer_body(current, detail), {"serialBatch": "true"})
+
+
+def put_transfer_batches(client, current, batches, expiry=None):
+    """The transfer with BatchNumbers [{Number, Quantity}] on its lines, as on a sales order's.
+    (Tried on the live account: Unleashed kept the transfer but not the batches.)"""
+    def detail(l):
+        chosen = (batches or {}).get(l.get("Guid"))
+        return {"BatchNumbers": [{"Number": b["number"], "Quantity": b["qty"]} for b in chosen]} if chosen else {}
+    client.put(f"WarehouseStockTransfers/{current.get('Guid')}", _transfer_body(current, detail), {"serialBatch": "true"})
+
+
+# Unleashed won't complete a transfer of a product tracked by batch without batches adding up to
+# it ("The batch number quantity and the transfer quantity must match"), but its reference lists
+# no batch field on a transfer. These are the ways it takes batches elsewhere, tried in turn, each
+# followed by completing it: one it ignores moves nothing (completing is refused), so the first
+# that completes is the one it reads. What moved is checked from the batches in stock either way.
+TRANSFER_BATCH_WAYS = [
+    ("each line with BatchNumbers", _batches_on_lines),
+    ("ProductTracking", _batches_tracked),
+    ("BatchNumber and ExpiryDate on each line", _batch_on_each_line),
+    ("BatchNumbers with BatchNumber", _batch_numbers_named),
+    ("BatchNumbers on the transfer", put_transfer_batches),
+]
 
 
 def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
@@ -325,19 +391,31 @@ def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
     # reference lists no batch field on a transfer's lines. They're sent as Unleashed takes them on
     # every other line that has batches (BatchNumbers: [{Number, Quantity}]); what moved is read
     # back from the batches in stock either way, below.
-    put_transfer_batches(client, current, batches)
-    try:
-        done = complete_transfer(client, guid)
-    except UnleashedError as e:
-        if "batch" in str(e).lower():
-            raise StockWriteError(
-                f"Unleashed wouldn't take the batches for {number} through its API ({e}). Complete {number} in "
-                "Unleashed itself, choosing these batches there: "
-                + "; ".join(f"{code}: " + ", ".join(f"{n} × {q:g}" for n, q in chosen.items())
-                            for code, chosen in wanted.items()) + ".") from e
-        raise
+    expiry = {(code, n): e for (w, code, n), (_, e) in before.items() if e}
+    done, way, tried = None, None, []
+    for name, send in TRANSFER_BATCH_WAYS:
+        try:
+            send(client, current, batches, expiry)
+        except (UnleashedError, StockWriteError) as e:
+            tried.append(f"{name}: {e}")
+            continue
+        try:
+            done = complete_transfer(client, guid)
+        except UnleashedError as e:
+            if "batch" not in str(e).lower():
+                raise
+            tried.append(f"{name}: {e}")
+            continue
+        way = name
+        break
+    if done is None:
+        raise StockWriteError(
+            f"Unleashed wouldn't take the batches for {number} through its API, nothing moved. Complete {number} in "
+            "Unleashed itself, choosing these batches there: "
+            + "; ".join(f"{code}: " + ", ".join(f"{n} × {q:g}" for n, q in chosen.items()) for code, chosen in wanted.items())
+            + ". (Tried: " + " | ".join(tried) + ")")
     after = batch_levels(client, codes)
-    report = {"outcome": "as chosen", "moved": {}, "adjustments": [], "note": None}
+    report = {"outcome": "as chosen", "moved": {}, "adjustments": [], "note": f"Batches sent as {way}.", "way": way}
 
     def moved_in(levels_after):
         return {code: [{"number": n, "qty": round(levels_after.get((destination, code, n), (0.0,))[0]
@@ -392,7 +470,8 @@ def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
         return done, report
     report.update(outcome="corrected", adjustments=made, moved=moved_in(batch_levels(client, codes)),
                   note="Unleashed moved other batches than those chosen; "
-                       f"{' and '.join(n for n in made if n)} swapped them back, changing no quantity or value.")
+                       f"{' and '.join(n for n in made if n)} swapped them back, changing no quantity or value. "
+                       f"(Batches sent as {way}.)")
     return done, report
 
 

@@ -31,7 +31,7 @@
   </table></div>
   {% if t.comments %}<p class="instructions">{{ t.comments }}</p>{% endif %}
   {% if result and result.outcome == 'differs' %}<p class="recon recon-warn">! {{ result.note }}</p>
-  {% elif result and result.outcome == 'corrected' %}<p class="muted small">{{ result.note }}</p>{% endif %}
+  {% elif result and result.outcome in ('corrected', 'as chosen') and result.note %}<p class="muted small">{{ result.note }}</p>{% endif %}
   {% if t.status in open_statuses %}
   <div class="run-actions">
     <form method="post" action="{{ url_for('dash.transfer_complete', number=t.number) }}"

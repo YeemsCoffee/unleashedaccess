@@ -604,9 +604,14 @@ each warehouse holds is read from Unleashed itself when one is made, not from th
   as on a sales order; it can't be completed without them. Unleashed won't complete such a
   transfer without batches adding up to it ("The batch number quantity and the transfer
   quantity must match"), though its reference has listed no batch field on transfers since
-  2024. Core keeps the batches chosen (`transfer_batches`), puts them on the transfer's lines
-  as `BatchNumbers` (as on Unleashed's other lines) and completes it. Because that field isn't
-  documented, Core reads the batches in both warehouses before and after: if Unleashed moved
+  2024. Core keeps the batches chosen (`transfer_batches`) and tries, in turn, the ways
+  Unleashed takes batches elsewhere (`TRANSFER_BATCH_WAYS` in unleashed/stock_writes.py: each
+  line changed with `BatchNumbers`, `ProductTracking`, `BatchNumber` and `ExpiryDate` on each
+  line, and two more), completing it after each: a way it ignores moves nothing, since it then
+  refuses to complete, so the first that completes is the one it reads, and the transfer's
+  page says which. (Sending `BatchNumbers` on the whole transfer was tried on the live account:
+  Unleashed kept the transfer but not the batches.) Core reads the batches in both warehouses
+  before and after: if Unleashed moved
   others, it swaps them back with a stock adjustment in each warehouse ("Transfer batches")
   that changes no quantity or value; if Unleashed refuses the batches, nothing moves and Core
   says to complete it in Unleashed with the batches listed.

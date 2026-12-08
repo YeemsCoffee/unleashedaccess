@@ -1911,15 +1911,14 @@ class StockTransactionTests(unittest.TestCase):
         self.ds.add_batch("VSC-HG", "GDN", "VSC-HG-B", 3.0, TODAY + dt.timedelta(days=30))
         first = sorted(((b["ExpiryDate"] or dt.date.max, b["Number"]) for b in self.ds.batches
                         if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1))[0][1]
-        real = sw.put_transfer_batches
 
-        def first_expiring_instead(client, current, batches):
+        def first_expiring_instead(client, current, batches, expiry):
             line = next(l for l in current["TransferDetails"] if l["Product"]["ProductCode"] == "VSC-HG")
-            real(client, current, {line["Guid"]: [{"number": first, "qty": 1}]})
+            sw._batches_on_lines(client, current, {line["Guid"]: [{"number": first, "qty": 1}]}, expiry)
 
         before_gdn = self._batches_in("VSC-HG", "GDN")
         adjustments = len(self.ds.stock_adjustments)
-        with mock.patch.object(sw, "put_transfer_batches", first_expiring_instead):
+        with mock.patch.object(sw, "TRANSFER_BATCH_WAYS", [("the wrong batch", first_expiring_instead)]):
             res = self._post("/transfers/new", source="GDN", destination="COM", product=["VSC-HG"], qty=["1"],
                              line_guid=[""], line_comment=[""], batches=[json.dumps([["VSC-HG-B", 1]])], then="complete")
         number = res.headers["Location"].rsplit("/", 1)[1]
@@ -1934,14 +1933,34 @@ class StockTransactionTests(unittest.TestCase):
             self.assertEqual(a["AdjustmentReason"], "Transfer batches")
             self.assertEqual([l["NewQuantity"] for l in a["Lines"]], [0])
             self.assertEqual(sum(b["Quantity"] for b in a["Lines"][0]["BatchNumbers"]), 0)
-        self.assertIn("swapped them back", self.c.get(f"/transfers/{number}").get_data(as_text=True))
+        page = self.c.get(f"/transfers/{number}").get_data(as_text=True)
+        self.assertIn("swapped them back", page)
+        self.assertIn("Batches sent as the wrong batch", page)
+
+    def test_ways_unleashed_ignores_are_passed_over_until_one_completes_it(self):
+        from unittest import mock
+        import unleashed.stock_writes as sw
+        first = next(b["Number"] for b in self.ds.batches
+                     if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1)
+        ignored = lambda client, current, batches, expiry: None  # noqa: E731 (kept without a word, as Unleashed did)
+
+        def refused(client, current, batches, expiry):
+            raise UnleashedError("Unleashed POST .../ProductTracking failed: Resource not found", 404)
+
+        ways = [("ignored", ignored), ("refused", refused), ("each line with BatchNumbers", sw._batches_on_lines)]
+        with mock.patch.object(sw, "TRANSFER_BATCH_WAYS", ways):
+            res = self._post("/transfers/new", source="GDN", destination="COM", product=["VSC-HG"], qty=["1"],
+                             line_guid=[""], line_comment=[""], batches=[json.dumps([[first, 1]])], then="complete")
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
+        self.assertIn("Batches sent as each line with BatchNumbers", self.c.get(f"/transfers/{number}").get_data(as_text=True))
 
     def test_a_transfer_unleashed_takes_no_batches_for_says_to_finish_it_there(self):
         from unittest import mock
         import unleashed.stock_writes as sw
         first = next(b["Number"] for b in self.ds.batches
                      if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1)
-        with mock.patch.object(sw, "put_transfer_batches", lambda client, current, batches: None):
+        with mock.patch.object(sw, "TRANSFER_BATCH_WAYS", [("ignored", lambda client, current, batches, expiry: None)]):
             res = self.c.post("/transfers/new", data={"source": "GDN", "destination": "COM", "product": ["VSC-HG"],
                                                       "qty": ["1"], "line_guid": [""], "line_comment": [""],
                                                       "batches": [json.dumps([[first, 1]])], "then": "complete"},
@@ -1949,6 +1968,7 @@ class StockTransactionTests(unittest.TestCase):
         html = res.get_data(as_text=True)
         self.assertIn("wouldn&#39;t take the batches", html)
         self.assertIn(f"VSC-HG: {first} × 1", html)
+        self.assertIn("Tried: ignored: ", html)
         self.assertNotEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
 
     def test_a_transfer_of_the_first_expiring_batch_needs_no_correction(self):
