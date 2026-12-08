@@ -1,0 +1,21 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}WMS exceptions{% endblock %}
+{% block content %}
+{{ wms_head("Exceptions", w, warehouses, names) }}
+<nav class="sub-pills"><a href="?show=open" class="{{ 'active' if show == 'open' }}">Open</a><a href="?show=all" class="{{ 'active' if show == 'all' }}">All</a></nav>
+<section class="card">
+  <div class="table-wrap"><table>
+    <thead><tr><th>When (UTC)</th><th>What</th><th>Product</th><th>Location</th><th class="num">Qty</th><th>Ref</th><th>Note</th><th></th></tr></thead>
+    <tbody>{% for e in rows %}
+    <tr class="{{ 'muted' if e.status != 'open' }}"><td class="nowrap small">{{ e.at[:16]|replace('T', ' ') }}</td><td>{{ e.kind|capitalize }}</td>
+      <td>{{ e.product_code or '' }}{{ (' · ' ~ e.batch) if e.batch }}</td><td>{{ codes.get(e.location_id, '') }}</td>
+      <td class="num">{{ fmt(e.qty) if e.qty is not none else '' }}</td>
+      <td>{% if e.ref_type == 'sale' and e.ref_number %}<a href="{{ url_for('dash.wms_order', number=e.ref_number) }}">{{ e.ref_number }}</a>{% else %}{{ e.ref_number or '' }}{% endif %}</td>
+      <td>{{ e.note or '' }}{% if e.resolution or e.resolved_by %}<div class="muted small">Resolved{{ (' by ' ~ e.resolved_by) if e.resolved_by }}{{ (': ' ~ e.resolution) if e.resolution }}</div>{% endif %}</td>
+      <td>{% if e.status == 'open' %}<form method="post" action="{{ url_for('dash.wms_exception_resolve', exception_id=e.id) }}" class="filters">
+        <input name="resolution" class="text-input" maxlength="200" placeholder="What was done" aria-label="What was done"><button class="btn btn-quiet">Resolved</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="8" class="muted">None.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

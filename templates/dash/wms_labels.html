@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location labels</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: #000; background: #fff; }
+  .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(3.6in, 1fr)); gap: 12px; }
+  .label { border: 1px dashed #999; padding: 10px 12px; page-break-inside: avoid; break-inside: avoid; text-align: center; }
+  .label .code { font-size: 28px; font-weight: 700; letter-spacing: 1px; }
+  .label .where { font-size: 12px; color: #333; }
+  .label svg { max-width: 100%; height: auto; }
+  @media print { .bar { display: none; } body { margin: 0; } .label { border: 0; } }
+</style></head>
+<body>
+<div class="bar"><button onclick="window.print()">Print</button><span>{{ locations|length }} label{{ 's' if locations|length != 1 }} · {{ names.get(w, w) }}</span></div>
+<div class="labels">{% for l in locations %}
+  <div class="label"><div class="code">{{ l.code }}</div>{{ l.barcode|barcode_svg }}
+    <div class="where">{{ names.get(l.warehouse, l.warehouse) }}{{ (' · ' ~ l.condition) if l.condition }}{{ (' · ' ~ l.description) if l.description }}</div></div>
+{% else %}<p>No locations.</p>{% endfor %}</div>
+</body></html>

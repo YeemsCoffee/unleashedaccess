@@ -1,0 +1,34 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head, status_tag %}
+{% block title %}Stock by location{% endblock %}
+{% block content %}
+{{ wms_head("Stock by location", w, warehouses, names) }}
+<form method="get" class="filters card wms-find">
+  <label>Product, location or barcode <input name="q" value="{{ q }}" class="text-input" data-scan autofocus placeholder="Scan or type"></label>
+  <label>Batch <input name="batch" value="{{ batch }}" class="text-input short-input"></label>
+  <label>Status <select name="status"><option value="">Any</option>{% for s in statuses %}<option value="{{ s }}"{{ ' selected' if s == status }}>{{ status_names[s] }}</option>{% endfor %}</select></label>
+  <label>Expires within <select name="expiring"><option value="">Any time</option>{% for d, l in (('0', 'Expired'), ('7', '7 days'), ('14', '14 days'), ('30', '30 days')) %}<option value="{{ d }}"{{ ' selected' if d == expiring }}>{{ l }}</option>{% endfor %}</select></label>
+  <button class="btn">Find</button>
+</form>
+<section class="card">
+  <div class="table-wrap"><table>
+    <thead><tr><th>Location</th><th>Product</th><th>Batch</th><th>Expires</th><th>Status</th><th class="num">Quantity</th><th class="num">Allocated</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}
+    <tr><td><a href="{{ url_for('dash.wms_location', location_id=r.location_id) }}"><strong>{{ r.location }}</strong></a></td>
+      <td>{{ r.product_code }} <div class="muted small">{{ products.get(r.product_code) or '' }}</div></td>
+      <td>{% if r.batch %}<a href="{{ url_for('dash.wms_trace', product=r.product_code, batch=r.batch) }}">{{ r.batch }}</a>{% else %}—{% endif %}</td>
+      <td class="nowrap{{ ' due-late' if r.expiry and r.expiry < today }}">{{ r.expiry or '—' }}</td>
+      <td>{{ status_tag(r.status, status_names) }}</td><td class="num">{{ fmt(r.qty) }}</td><td class="num">{{ fmt(r.allocated) if r.allocated else '' }}</td>
+      <td class="nowrap">{% if r.status in ('available', 'inbound') and r.qty - r.allocated > 0 %}
+        <form method="post" action="{{ url_for('dash.wms_hold') }}" class="inline-form" onsubmit='return confirm({{ ("Put " ~ fmt(r.qty - r.allocated) ~ " " ~ r.product_code ~ " at " ~ r.location ~ " on quality hold? It won't be allocated or picked.")|tojson }})'>
+          <input type="hidden" name="balance" value="{{ r.id }}"><input type="hidden" name="action" value="hold"><input type="hidden" name="submission" value="{{ submission }}{{ r.id }}h">
+          <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn btn-quiet">Hold</button></form>
+        {% elif r.status == 'hold' %}
+        <form method="post" action="{{ url_for('dash.wms_hold') }}" class="inline-form" onsubmit='return confirm({{ ("Release " ~ fmt(r.qty) ~ " " ~ r.product_code ~ " from quality hold?")|tojson }})'>
+          <input type="hidden" name="balance" value="{{ r.id }}"><input type="hidden" name="action" value="release"><input type="hidden" name="submission" value="{{ submission }}{{ r.id }}r">
+          <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn btn-quiet">Release</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="8" class="muted">Nothing found.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted small">Quality hold and inbound staging are kept in Core only: Unleashed still counts that stock as available.</p>
+</section>
+{% endblock %}

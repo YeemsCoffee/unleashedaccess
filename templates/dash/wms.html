@@ -1,0 +1,56 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}WMS{% endblock %}
+{% block content %}
+{{ wms_head("WMS: " ~ names.get(w, w), w, warehouses, names) }}
+{% if not started %}
+<section class="card">
+  <h2>Start the ledger in {{ names.get(w, w) }}</h2>
+  <p>The WMS keeps where in the warehouse each product and batch is, under Unleashed's numbers. Starting it puts what
+    Unleashed holds in {{ names.get(w, w) }} now into <strong>UNASSIGNED</strong>; then set up the locations, print their
+    labels, and move the stock to where it really sits (WMS → Move, scanning UNASSIGNED).</p>
+  <p class="muted small">From then on: what's received in Core goes to INBOUND to be put away; orders are released, picked
+    and issued here; and after every sync the ledger is reconciled with Unleashed, anything moved another way landing in
+    UNASSIGNED or being taken out (and reported).</p>
+  <form method="post" action="{{ url_for('dash.wms_start') }}" onsubmit='return confirm({{ ("Start the WMS ledger in " ~ names.get(w, w) ~ "?")|tojson }})'>
+    <input type="hidden" name="w" value="{{ w }}"><button class="btn btn-primary">Start the ledger</button></form>
+</section>
+{% else %}
+<div class="kpi-row wms-kpis">
+  <a class="kpi" href="{{ url_for('dash.wms_putaway') }}"><span class="kpi-label">To put away</span><span class="kpi-value">{{ tasks|length }}</span>
+    <span class="kpi-sub">waiting in INBOUND</span></a>
+  <a class="kpi" href="{{ url_for('dash.wms_orders') }}"><span class="kpi-label">Released to pick</span><span class="kpi-value">{{ counts.released }}</span>
+    <span class="kpi-sub">{{ counts.picking }} being picked</span></a>
+  <a class="kpi" href="{{ url_for('dash.wms_outbound') }}"><span class="kpi-label">Staged to go</span><span class="kpi-value">{{ counts.staged }}</span>
+    <span class="kpi-sub">picked, in OUTBOUND</span></a>
+  <a class="kpi" href="{{ url_for('dash.wms_stock', q='UNASSIGNED') }}"><span class="kpi-label">Unassigned</span><span class="kpi-value">{{ unassigned_lines }}</span>
+    <span class="kpi-sub">product lines to locate</span></a>
+  <a class="kpi" href="{{ url_for('dash.wms_stock', status='hold') }}"><span class="kpi-label">On quality hold</span><span class="kpi-value">{{ held|length }}</span>
+    <span class="kpi-sub">never picked</span></a>
+  <a class="kpi" href="{{ url_for('dash.wms_exceptions') }}"><span class="kpi-label">Exceptions</span><span class="kpi-value{{ ' due-late' if exceptions }}">{{ exceptions|length }}</span>
+    <span class="kpi-sub">open</span></a>
+</div>
+<section class="card">
+  <h2>Work</h2>
+  <div class="wms-actions">
+    <a class="btn btn-primary" href="{{ url_for('dash.wms_putaway') }}">Put away</a>
+    <a class="btn btn-primary" href="{{ url_for('dash.wms_picks') }}">Pick{{ (' (' ~ open_lists|length ~ ' list' ~ ('s' if open_lists|length != 1) ~ ' open)') if open_lists }}</a>
+    <a class="btn" href="{{ url_for('dash.wms_move') }}">Move stock</a>
+    <a class="btn" href="{{ url_for('dash.wms_stock') }}">Find stock</a>
+  </div>
+  {% if expired %}<p class="recon recon-warn">! {{ expired|length }} location line{{ 's' if expired|length != 1 }} hold{{ 's' if expired|length == 1 }} expired stock
+    (never allocated): <a href="{{ url_for('dash.wms_stock', expiring=0) }}">see them</a>.</p>{% endif %}
+  {% if not locations %}<p class="recon recon-warn">! No storage locations yet: <a href="{{ url_for('dash.wms_locations') }}">set them up</a>.</p>{% endif %}
+</section>
+<section class="card">
+  <h2>In step with Unleashed</h2>
+  <p>Started {{ state.started_at[:10] }}{{ (' by ' ~ state.started_by) if state.started_by }}.
+    {% if state.reconciled_at %}Last reconciled {{ state.reconciled_at[:16]|replace('T', ' ') }} UTC{% if state.result %}:
+      {{ state.result.added|length }} into UNASSIGNED, {{ state.result.removed|length }} taken out{% if state.result.unresolved %},
+      <span class="due-late">{{ state.result.unresolved|length }} not settled</span>{% endif %}{% endif %}.{% else %}Not reconciled yet.{% endif %}
+    It runs after every sync.</p>
+  <form method="post" action="{{ url_for('dash.wms_reconcile') }}"><input type="hidden" name="w" value="{{ w }}">
+    <button class="btn">Reconcile now</button></form>
+</section>
+{% endif %}
+{% endblock %}

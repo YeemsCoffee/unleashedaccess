@@ -1,0 +1,18 @@
+{% extends "dash/base.html" %}
+{% block title %}Put away {{ task.product_code }}{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Put away</h1><a href="{{ url_for('dash.wms_putaway') }}">← All put-aways</a></div>
+{% if error %}<p class="recon recon-warn wms-alert" role="alert">! {{ error }}</p>{% endif %}
+<form method="post" class="card wms-scan" data-scan-form>
+  <input type="hidden" name="submission" value="{{ submission }}">
+  <div class="wms-what"><strong>{{ task.product_code }}</strong> {{ product.ProductDescription or '' }}
+    {% if task.batch %}<div>Batch <strong>{{ task.batch }}</strong></div>{% endif %}
+    <div class="wms-big">{{ fmt(task.qty - task.done_qty) }}</div>
+    {% if suggestion %}<div>Suggested: <strong>{{ suggestion.code }}</strong></div>{% endif %}</div>
+  <label>Scan the product <input name="product" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('product', '') }}" required autofocus></label>
+  {% if task.batch %}<label>Scan the batch <input name="batch" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('batch', '') }}" required></label>{% endif %}
+  <label>Scan the location <input name="location" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('location', '') }}" required></label>
+  <label>Quantity <input name="qty" type="number" step="any" min="0" inputmode="decimal" class="scan-input" data-scan value="{{ typed.get('qty') or fmt(task.qty - task.done_qty) }}" required></label>
+  <button class="btn btn-primary wms-go">Put away</button>
+</form>
+{% endblock %}

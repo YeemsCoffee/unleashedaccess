@@ -530,6 +530,12 @@ def _complete(guid, number, made_now=False):
               + _failed(e) + (" Complete it below." if made_now else ""), "warn")
         return redirect(url_for("dash.transfer_detail", number=number))
     _saved("WarehouseStockTransfers", made)
+    try:
+        import wms_ops
+        wms_ops.transferred(current_app, made, report, _person())
+    except Exception as e:  # noqa: BLE001 - moved in Unleashed; the reconciliation settles the ledger
+        current_app.logger.warning("WMS transfer of %s failed: %s", number, e)
+        flash(f"Moved in Unleashed, but not in the WMS ledger ({e}): the next reconciliation settles it.", "warn")
     if report and report["outcome"] != "none":
         _tbatches().record(guid, report, _person())
         for adjustment in report.get("made") or []:  # those putting the batches right, in the copy straight away

@@ -1,0 +1,16 @@
+{# The WMS pages' heading, with the warehouse they show. #}
+{% macro wms_head(title, w, warehouses, names, action=None) %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  {% if warehouses|length > 1 %}
+  <form method="get" class="filters wms-warehouse">
+    <label>Warehouse <select name="w" onchange="this.form.submit()">{% for x in warehouses %}
+      <option value="{{ x.WarehouseCode }}"{{ ' selected' if x.WarehouseCode == w }}>{{ x.WarehouseName or x.WarehouseCode }}</option>{% endfor %}
+    </select></label><noscript><button class="btn">Show</button></noscript>
+  </form>
+  {% else %}<span class="muted">{{ names.get(w, w) }}</span>{% endif %}
+  {{ action or '' }}
+</div>
+{% endmacro %}
+
+{% macro status_tag(status, names) %}<span class="wms-status wms-{{ status }}">{{ names.get(status, status) }}</span>{% endmacro %}

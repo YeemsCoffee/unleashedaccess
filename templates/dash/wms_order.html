@@ -1,0 +1,54 @@
+{% extends "dash/base.html" %}
+{% block title %}{{ (so.number if so else order.order_number) }} · WMS{% endblock %}
+{% block content %}
+{% set number = so.number if so else order.order_number %}
+<div class="page-head">
+  <h1>{{ number }} <span class="muted small">{{ so.customer_name if so }}{{ (' · ' ~ so.status ~ ' in Unleashed') if so }}</span></h1>
+  <a href="{{ url_for('dash.wms_orders') }}">← Orders</a>
+</div>
+<section class="card">
+  {% if not order or order.status == 'cancelled' %}
+  <p>Not released in the WMS.</p>
+  {% if so and so.status in ('Parked', 'Placed', 'Backordered') %}
+  <form method="post" action="{{ url_for('dash.wms_release', number=number) }}"><input type="hidden" name="back" value="{{ request.path }}">
+    <button class="btn btn-primary">Release for picking</button></form>{% endif %}
+  {% else %}
+  <dl class="facts">
+    <div><dt>WMS</dt><dd>{{ order.status|capitalize }}</dd></div>
+    <div><dt>Released</dt><dd>{{ order.released_at[:16]|replace('T', ' ') }}{{ (' · ' ~ order.released_by) if order.released_by }}</dd></div>
+    {% if order.issued_at %}<div><dt>Issued</dt><dd>{{ order.issued_at[:16]|replace('T', ' ') }}</dd></div>{% endif %}
+    {% if order.backorder %}<div><dt>Backorder</dt><dd><a href="{{ url_for('dash.sales_detail', number=order.backorder) }}">{{ order.backorder }}</a></dd></div>{% endif %}
+  </dl>
+  {% for s in order.shortages %}<p class="recon recon-warn">! {{ s.note }}.</p>{% endfor %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Line</th><th>Product</th><th>Batch</th><th>Location</th><th class="num">Allocated</th><th class="num">Picked</th><th>Status</th><th>Pick list</th></tr></thead>
+    <tbody>{% for a in allocations %}
+    <tr class="{{ 'muted' if a.status == 'released' }}"><td>{{ a.line_no or '' }}</td><td>{{ a.product_code }}</td><td>{{ a.batch or '—' }}</td><td>{{ a.location }}</td>
+      <td class="num">{{ fmt(a.qty) }}</td><td class="num">{{ fmt(a.picked) }}</td><td>{{ a.status }}</td>
+      <td>{% if a.pick_list_id %}<a href="{{ url_for('dash.wms_pick_list', list_id=a.pick_list_id) }}">#{{ a.pick_list_id }}</a>{% endif %}</td></tr>
+    {% if a.status == 'allocated' and not a.picked and others.get(a.product_code) %}
+    <tr class="wms-change"><td></td><td colspan="7">
+      <form method="post" action="{{ url_for('dash.wms_allocation_change', allocation_id=a.id) }}" class="filters">
+        <label>Pick from instead <select name="to">{% for b in others[a.product_code] if not (b.location_id == a.location_id and b.batch == a.batch) %}
+          <option value="{{ b.location_id }}|{{ b.batch }}">{{ b.location }}{{ (' · batch ' ~ b.batch) if b.batch }}{{ (' · exp ' ~ b.expiry) if b.expiry }} ({{ fmt(b.qty - b.allocated) }} free)</option>{% endfor %}</select></label>
+        <label>Why <input name="why" class="text-input" maxlength="200" required></label>
+        <button class="btn btn-quiet">Change</button></form></td></tr>{% endif %}
+    {% else %}<tr><td colspan="8" class="muted">Nothing allocated.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="run-actions">
+    {% if order.status in ('released', 'picking') %}<a class="btn btn-primary" href="{{ url_for('dash.wms_picks') }}">Pick</a>{% endif %}
+    {% if order.status in ('picking', 'staged') %}<a class="btn" href="{{ url_for('dash.wms_outbound') }}">Issue (Outbound)</a>
+    <form method="post" action="{{ url_for('dash.wms_unpick', number=number) }}" onsubmit='return confirm("Put what is picked back where it came from? It stays allocated to the order.")'>
+      <input type="hidden" name="submission" value="{{ submission }}"><button class="btn btn-quiet">Put picked stock back</button></form>{% endif %}
+    {% if order.status == 'released' %}
+    <form method="post" action="{{ url_for('dash.wms_order_cancel', number=number) }}" onsubmit='return confirm("Cancel the release? Its stock is free again; the order stays placed in Unleashed.")'>
+      <button class="btn btn-quiet">Cancel the release</button></form>{% endif %}
+  </div>
+  {% endif %}
+</section>
+{% if changes %}
+<section class="card">
+  <h2>Allocation history</h2>
+  <ul class="wms-log">{% for c in changes %}<li><span class="muted small">{{ c.at[:16]|replace('T', ' ') }} · {{ c.by_whom or '' }}</span> {{ c.change|capitalize }}: {{ c.detail }}</li>{% endfor %}</ul>
+</section>{% endif %}
+{% endblock %}

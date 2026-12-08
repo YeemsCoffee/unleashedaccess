@@ -1,0 +1,33 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import status_tag %}
+{% block title %}{{ location.code }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ location.code }} <span class="muted small">{{ kind_names.get(location.kind) }} · {{ names.get(location.warehouse, location.warehouse) }}</span></h1>
+  <a href="{{ url_for('dash.wms_stock') }}">← Stock by location</a>
+</div>
+<section class="card">
+  {% if location.description %}<p>{{ location.description }}</p>{% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Product</th><th>Batch</th><th>Expires</th><th>Status</th><th class="num">Quantity</th><th class="num">Allocated</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}
+    <tr><td><strong>{{ r.product_code }}</strong> <div class="muted small">{{ products.get(r.product_code) or '' }}</div></td>
+      <td>{% if r.batch %}<a href="{{ url_for('dash.wms_trace', product=r.product_code, batch=r.batch) }}">{{ r.batch }}</a>{% else %}—{% endif %}</td>
+      <td class="nowrap">{{ r.expiry or '—' }}</td><td>{{ status_tag(r.status, status_names) }}</td>
+      <td class="num">{{ fmt(r.qty) }}</td><td class="num">{{ fmt(r.allocated) if r.allocated else '' }}</td>
+      <td>{% if location.kind in ('storage', 'unassigned') and r.status in ('available', 'hold') %}<a href="{{ url_for('dash.wms_move', **{'from': location.code}) }}">Move</a>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted">Empty.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>Recent movements</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When (UTC)</th><th>What</th><th>Product</th><th>Batch</th><th class="num">Qty</th><th>From</th><th>To</th><th>Ref</th><th>By</th></tr></thead>
+    <tbody>{% for t in history %}
+    <tr><td class="nowrap small">{{ t.at[:16]|replace('T', ' ') }}</td><td>{{ t.kind|replace('_', ' ') }}</td><td>{{ t.product_code }}</td><td>{{ t.batch or '' }}</td>
+      <td class="num">{{ fmt(t.qty) }}</td><td>{{ codes.get(t.from_location, '') }}</td><td>{{ codes.get(t.to_location, '') }}</td>
+      <td>{{ t.ref_number or '' }}</td><td class="small">{{ t.by_whom or '' }}</td></tr>
+    {% else %}<tr><td colspan="9" class="muted">None yet.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

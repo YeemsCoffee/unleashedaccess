@@ -155,6 +155,12 @@ _TABS = [
                     ("dash.production_usage", "Component usage")]),
     # A page can need a narrower area than its tab: requests are open to people who only
     # report problems.
+    # The WMS: floor work (put away, pick, move, look up) is open to the narrower area.
+    ("wms", [("dash.wms", "Overview", "wms_floor"), ("dash.wms_putaway", "Put away", "wms_floor"),
+             ("dash.wms_picks", "Picking", "wms_floor"), ("dash.wms_move", "Move", "wms_floor"),
+             ("dash.wms_stock", "Stock by location", "wms_floor"), ("dash.wms_orders", "Orders"),
+             ("dash.wms_outbound", "Outbound"), ("dash.wms_locations", "Locations"),
+             ("dash.wms_exceptions", "Exceptions"), ("dash.wms_transactions", "History")]),
     ("maintenance", [("maint.overview", "Overview"), ("maint.requests", "Requests", "maint_requests"),
                      ("maint.orders", "Work orders"), ("maint.tasks", "Tasks"),
                      ("maint.equipment_list", "Equipment"), ("maint.locations", "Locations"),
@@ -205,6 +211,17 @@ _PAGE_OF = {"dash.stock_valuation": "dash.stock_on_hand",
             "dash.supplier_return_delete": "dash.purchases",
             "dash.team_add": "dash.team", "dash.team_update": "dash.team",
             "dash.profiles_save": "dash.profiles", "dash.profiles_delete": "dash.profiles",
+            # WMS: floor pages under the floor pages, the rest under Orders, Locations, History.
+            "dash.wms_putaway_task": "dash.wms_putaway", "dash.wms_pick_list": "dash.wms_picks",
+            "dash.wms_pick_line": "dash.wms_picks", "dash.wms_location": "dash.wms_stock",
+            "dash.wms_start": "dash.wms_orders", "dash.wms_reconcile": "dash.wms_orders",
+            "dash.wms_release": "dash.wms_orders", "dash.wms_order": "dash.wms_orders",
+            "dash.wms_order_cancel": "dash.wms_orders", "dash.wms_unpick": "dash.wms_orders",
+            "dash.wms_allocation_change": "dash.wms_orders", "dash.wms_pick_new": "dash.wms_orders",
+            "dash.wms_issue": "dash.wms_outbound", "dash.wms_hold": "dash.wms_orders",
+            "dash.wms_location_new": "dash.wms_locations", "dash.wms_location_edit": "dash.wms_locations",
+            "dash.wms_labels": "dash.wms_locations", "dash.wms_exception_resolve": "dash.wms_exceptions",
+            "dash.wms_trace": "dash.wms_transactions",
             "maint.task": "maint.tasks", "maint.task_new": "maint.tasks", "maint.task_edit": "maint.tasks",
             "maint.task_complete": "maint.tasks", "maint.task_state": "maint.tasks", "maint.tasks_state": "maint.tasks",
             "maint.task_copy": "maint.tasks", "maint.task_delete": "maint.tasks",
@@ -1080,8 +1097,12 @@ def sales_detail(number):
     tracked = {l["product_code"] for l in so["lines"] if r.batch_tracked(l["product_code"])}
     state = batch_state(so)
     needs = [l["product_code"] for l in so["lines"] if l["product_code"] in tracked and state.get(l["guid"]) != "assigned"]
+    led = current_app.extensions["wms"]
+    wms_order = led.order(number)
     return render_template("dash/sales_detail.html", so=so, tracked=tracked, needs_batches=needs,
-                           part={g for g, v in state.items() if v == "part"})
+                           part={g for g, v in state.items() if v == "part"},
+                           wms_started=led.is_started(so["warehouse"]),
+                           wms_order=wms_order if wms_order and wms_order["status"] in ("released", "picking", "staged") else None)
 
 
 @bp.get("/adjustments")
@@ -1682,6 +1703,8 @@ def init_app(app):
             import reorder_pages
             reorder_pages.sync_square(app)       # the stores' sales, for the forecast
             reorder_pages.refresh_forecast(app)  # the store forecast learns the orders just synced
+            import wms_ops
+            wms_ops.reconcile_all(app)           # the WMS ledger in step with what Unleashed now holds
         scheduler = SyncScheduler(syncer, cfg["SYNC_INTERVAL_MINUTES"], after=after_sync)
         store.mark_interrupted()
     store_client = LocalStoreClient(store, live=client, today_fn=today_fn,
@@ -1703,11 +1726,14 @@ def init_app(app):
     app.extensions["stock_counts"] = StockCounts(db)
     from transfer_batches import TransferBatches
     app.extensions["transfer_batches"] = TransferBatches(db)
+    from wms import Ledger
+    app.extensions["wms"] = Ledger(db)
     from vendor_email import VendorEmails
     app.extensions["vendor_emails"] = VendorEmails(db)
     import order_pages  # noqa: F401 (adds making, changing, completing and receiving orders)
     import store_order_pages  # noqa: F401 (adds store ordering)
     import product_pages  # noqa: F401 (adds Products: added, copied, changed and removed in Unleashed)
+    import wms_pages  # noqa: F401 (adds the WMS: locations, put-away, picking and goods issue)
     from reorder import VendorSchedules
     app.extensions["vendor_schedules"] = VendorSchedules(db)
     from square import SquareSales

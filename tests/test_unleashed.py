@@ -33,7 +33,9 @@ APP_TABLES = ("unleashed_api_log", "ul_records", "ul_documents", "ul_stock_snaps
               "store_pars", "store_requests", "store_request_lines", "user_prefs",
               "vendor_delivery_rules", "vendor_reorder", "forecast_models",
               "square_locations", "square_days", "square_sales",
-              "waste_entries", "transfer_batches", "transfer_batch_results")
+              "waste_entries", "transfer_batches", "transfer_batch_results",
+              "wms_warehouses", "wms_locations", "wms_balances", "wms_transactions", "wms_submissions", "wms_tasks",
+              "wms_orders", "wms_allocations", "wms_allocation_changes", "wms_pick_lists", "wms_exceptions")
 
 
 def sqlite_database(testcase):
@@ -379,14 +381,14 @@ class DashboardPageTests(unittest.TestCase):
             return re.findall(rf'<a href="[^"]*" class="{cls}">([^<]+)</a>', html)
 
         overview = links("/")
-        self.assertEqual(overview[:5], ["Finance", "Warehouse", "Production", "Maintenance", "Settings"])
-        self.assertEqual(overview[5:], ["Overview", "COGS"])  # Finance's pages
+        self.assertEqual(overview[:6], ["Finance", "Warehouse", "Production", "WMS", "Maintenance", "Settings"])
+        self.assertEqual(overview[6:], ["Overview", "COGS"])  # Finance's pages
         self.assertEqual(links("/", active=True), ["Finance", "Overview"])
         # Stock movement and adjustments are under Transactions, with transfers and stock counts.
         warehouse = ["Stock on hand", "Products", "Purchases", "Sales", "Store orders", "Transactions", "Batches", "Waste"]
         for path in ("/stock-on-hand", "/transactions", "/stock-movement", "/adjustments", "/transfers",
                      "/stock-counts", "/transactions/history", "/adjustments/new", "/transfers/new"):
-            self.assertEqual(links(path)[5:13], warehouse, path)
+            self.assertEqual(links(path)[6:14], warehouse, path)
         for path in ("/stock-movement", "/adjustments", "/transfers", "/stock-counts", "/transactions/history"):
             self.assertEqual(links(path, active=True), ["Warehouse", "Transactions"], path)
         sub = self.client.get("/stock-movement").get_data(as_text=True)
@@ -4740,7 +4742,7 @@ class TeamAccountTests(unittest.TestCase):
         self.assertEqual(profiles.areas_of(bea), {"finance", "warehouse", "production", "store_orders", "waste"})  # Warehouse includes them
         owner = restarted.extensions["users"].by_email("owner@yeems.test")
         self.assertEqual(profiles.areas_of(owner), {"finance", "warehouse", "production", "maintenance", "maint_requests",
-                                                    "store_orders", "waste"})
+                                                    "store_orders", "waste", "wms", "wms_floor"})
 
     def test_profiles_decide_which_tabs_each_person_opens(self):
         admin = self._admin_client()

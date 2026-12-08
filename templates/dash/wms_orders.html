@@ -1,0 +1,30 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}WMS orders{% endblock %}
+{% block content %}
+{{ wms_head("Orders to fulfil", w, warehouses, names) }}
+{% if not started %}
+<section class="card"><p>{{ names.get(w, w) }} hasn't a WMS ledger yet.</p>
+  <form method="post" action="{{ url_for('dash.wms_start') }}" onsubmit='return confirm({{ ("Start the WMS ledger in " ~ names.get(w, w) ~ "? What Unleashed holds there now goes into UNASSIGNED, to be located.")|tojson }})'>
+    <input type="hidden" name="w" value="{{ w }}"><button class="btn btn-primary">Start the ledger</button></form></section>
+{% else %}
+<section class="card">
+  <p class="muted">Open sales orders shipping from {{ names.get(w, w) }}. <strong>Release</strong> places one in Unleashed and allocates
+    its stock in the WMS, first expiring first, from storage (never expired, held, inbound or unassigned stock), keeping any
+    batches already on the order. Then pick it (Picking), and issue it (Outbound).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Order</th><th>Customer</th><th>Required</th><th>Unleashed</th><th>WMS</th><th class="num">Lines</th><th></th></tr></thead>
+    <tbody>{% for o in sales %}{% set m = wms_orders.get(o.number) %}
+    <tr><td><a href="{{ url_for('dash.wms_order', number=o.number) }}">{{ o.number }}</a></td><td>{{ o.customer_name }}</td>
+      <td class="nowrap">{{ (o.required_date or o.order_date)|d if (o.required_date or o.order_date) else '—' }}</td><td>{{ o.status }}</td>
+      <td>{% if m and m.status not in ('cancelled', 'issued') %}{{ m.status|capitalize }}{% if m.shortages %} <span class="due-late small">short</span>{% endif %}{% else %}—{% endif %}</td>
+      <td class="num">{{ o.lines|length }}</td>
+      <td>{% if not m or m.status in ('cancelled', 'issued') %}
+        <form method="post" action="{{ url_for('dash.wms_release', number=o.number) }}" class="inline-form"
+              onsubmit='return confirm({{ ("Release " ~ o.number ~ " for picking? It's placed in Unleashed and its stock allocated.")|tojson }})'>
+          <button class="btn btn-primary">Release</button></form>{% else %}<a href="{{ url_for('dash.wms_order', number=o.number) }}">Open</a>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted">No open sales orders ship from here.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

@@ -588,3 +588,177 @@ CREATE TABLE IF NOT EXISTS square_sales (
     PRIMARY KEY (location_id, day, item_key)
 );
 CREATE INDEX IF NOT EXISTS square_sales_day ON square_sales (day);
+
+-- ---------------------------------------------------------------- WMS (wms.py, wms_ops.py)
+-- Where in each warehouse the stock is, and in what state, under Unleashed's numbers (warehouse,
+-- product, batch), which it always adds up to: a reconciliation parks a difference in UNASSIGNED.
+
+-- The ledger started in a warehouse (its opening balances loaded), and its last reconciliation.
+CREATE TABLE IF NOT EXISTS wms_warehouses (
+    warehouse        TEXT PRIMARY KEY,
+    started_at       TEXT NOT NULL,
+    started_by       TEXT,
+    reconciled_at    TEXT,
+    reconcile_result TEXT                    -- JSON: what the last reconciliation found
+);
+
+-- Storage locations. kind: storage | inbound (receiving staging) | outbound (picked, waiting to
+-- go) | unassigned (stock whose place isn't known yet). code and barcode unique in a warehouse.
+CREATE TABLE IF NOT EXISTS wms_locations (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    warehouse     TEXT NOT NULL,
+    code          TEXT NOT NULL,
+    barcode       TEXT NOT NULL,
+    description   TEXT,
+    zone          TEXT,
+    aisle         TEXT,
+    rack          TEXT,
+    level         TEXT,
+    bin           TEXT,
+    kind          TEXT NOT NULL,
+    condition     TEXT,                     -- storage condition: ambient, chilled, frozen...
+    pick_sequence INTEGER NOT NULL DEFAULT 0,
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    UNIQUE (warehouse, code),
+    UNIQUE (warehouse, barcode)
+);
+
+-- What's in each location: by product, batch ('' when not tracked by batch) and status
+-- (available | inbound | hold | staged). allocated: the part promised to sales orders.
+CREATE TABLE IF NOT EXISTS wms_balances (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    location_id  INTEGER NOT NULL,
+    product_code TEXT NOT NULL,
+    batch        TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL,
+    qty          REAL NOT NULL DEFAULT 0,
+    allocated    REAL NOT NULL DEFAULT 0,
+    expiry       TEXT,
+    received_at  TEXT,
+    updated_at   TEXT NOT NULL,
+    UNIQUE (location_id, product_code, batch, status)
+);
+CREATE INDEX IF NOT EXISTS wms_balances_product ON wms_balances (product_code, batch);
+
+-- Every movement, never changed or deleted (a mistake is undone by another, which says so).
+CREATE TABLE IF NOT EXISTS wms_transactions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    at            TEXT NOT NULL,
+    kind          TEXT NOT NULL,            -- opening | receipt | putaway | move | hold | release | pick | unpick | issue | transfer_out | transfer_in | reconcile
+    warehouse     TEXT NOT NULL,
+    product_code  TEXT NOT NULL,
+    batch         TEXT NOT NULL DEFAULT '',
+    qty           REAL NOT NULL,
+    from_location INTEGER,
+    to_location   INTEGER,
+    status_from   TEXT,
+    status_to     TEXT,
+    ref_type      TEXT,                     -- purchase | sale | transfer | pick | reconcile ...
+    ref_number    TEXT,
+    note          TEXT,
+    by_whom       TEXT,
+    submission    TEXT,
+    reverses      INTEGER
+);
+CREATE INDEX IF NOT EXISTS wms_transactions_product ON wms_transactions (product_code, batch);
+CREATE INDEX IF NOT EXISTS wms_transactions_ref ON wms_transactions (ref_type, ref_number);
+
+-- A form sent twice (a double tap, a resend) posts once.
+CREATE TABLE IF NOT EXISTS wms_submissions (
+    key TEXT PRIMARY KEY,
+    at  TEXT NOT NULL
+);
+
+-- Put-away work: stock received into inbound staging, to go to a storage location.
+CREATE TABLE IF NOT EXISTS wms_tasks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    warehouse    TEXT NOT NULL,
+    product_code TEXT NOT NULL,
+    batch        TEXT NOT NULL DEFAULT '',
+    qty          REAL NOT NULL,
+    done_qty     REAL NOT NULL DEFAULT 0,
+    from_location INTEGER NOT NULL,
+    status       TEXT NOT NULL,             -- open | done | cancelled
+    ref_type     TEXT,
+    ref_number   TEXT,
+    created_at   TEXT NOT NULL,
+    created_by   TEXT,
+    done_at      TEXT,
+    done_by      TEXT
+);
+
+-- Sales orders released for picking, and where they are in it.
+CREATE TABLE IF NOT EXISTS wms_orders (
+    order_number TEXT PRIMARY KEY,
+    order_guid   TEXT NOT NULL,
+    warehouse    TEXT NOT NULL,
+    status       TEXT NOT NULL,             -- released | picking | staged | issued | cancelled
+    shortages    TEXT,                      -- JSON: what couldn't be allocated
+    released_at  TEXT NOT NULL,
+    released_by  TEXT,
+    issued_at    TEXT,
+    issued_by    TEXT,
+    backorder    TEXT                       -- the order made for what wasn't picked
+);
+
+-- Stock promised to a sales order line: from which location and batch, and how much is picked.
+CREATE TABLE IF NOT EXISTS wms_allocations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_number TEXT NOT NULL,
+    line_guid    TEXT NOT NULL,
+    line_no      INTEGER,
+    warehouse    TEXT NOT NULL,
+    product_code TEXT NOT NULL,
+    batch        TEXT NOT NULL DEFAULT '',
+    location_id  INTEGER NOT NULL,
+    qty          REAL NOT NULL,
+    picked       REAL NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL,             -- allocated | picked | short | issued | released
+    pick_list_id INTEGER,
+    created_at   TEXT NOT NULL,
+    created_by   TEXT
+);
+CREATE INDEX IF NOT EXISTS wms_allocations_order ON wms_allocations (order_number);
+
+-- Every change to an allocation: who, when, and what.
+CREATE TABLE IF NOT EXISTS wms_allocation_changes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_number  TEXT NOT NULL,
+    allocation_id INTEGER,
+    change        TEXT NOT NULL,
+    detail        TEXT,
+    by_whom       TEXT,
+    at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wms_pick_lists (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    warehouse  TEXT NOT NULL,
+    status     TEXT NOT NULL,               -- open | done
+    created_at TEXT NOT NULL,
+    created_by TEXT,
+    done_at    TEXT
+);
+
+-- Something that needs a person: a short pick, damage, stock found missing, a reconciliation
+-- that took stock from a real location.
+CREATE TABLE IF NOT EXISTS wms_exceptions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL,
+    warehouse    TEXT NOT NULL,
+    product_code TEXT,
+    batch        TEXT,
+    location_id  INTEGER,
+    qty          REAL,
+    ref_type     TEXT,
+    ref_number   TEXT,
+    note         TEXT,
+    status       TEXT NOT NULL,             -- open | resolved
+    at           TEXT NOT NULL,
+    by_whom      TEXT,
+    resolved_at  TEXT,
+    resolved_by  TEXT,
+    resolution   TEXT
+);

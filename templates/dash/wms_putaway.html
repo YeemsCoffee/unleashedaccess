@@ -1,0 +1,17 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}Put away{% endblock %}
+{% block content %}
+{{ wms_head("Put away", w, warehouses, names) }}
+<section class="card">
+  <p class="muted">Stock received (purchase orders and transfers into this warehouse), waiting in INBOUND. Open one, scan
+    where it goes, and confirm the quantity.</p>
+  <div class="wms-cards">{% for t in tasks %}{% set s = suggestions.get(t.id) %}
+    <a class="wms-task" href="{{ url_for('dash.wms_putaway_task', task_id=t.id) }}">
+      <strong>{{ t.product_code }}</strong> <span class="muted">{{ products.get(t.product_code) or '' }}</span>
+      <span class="wms-task-qty">{{ fmt(t.qty - t.done_qty) }}</span>
+      <span class="small">{{ ('Batch ' ~ t.batch) if t.batch }}{{ ' · on quality hold' if (t.product_code, t.batch) in held }}
+        · {{ t.ref_number or '' }}{% if s %} · suggested <strong>{{ s.code }}</strong>{% endif %}</span>
+    </a>{% else %}<p class="muted">Nothing to put away.</p>{% endfor %}</div>
+</section>
+{% endblock %}

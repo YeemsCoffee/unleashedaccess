@@ -1,0 +1,28 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}WMS history{% endblock %}
+{% block content %}
+{{ wms_head("History", w, warehouses, names) }}
+<form method="get" class="filters card">
+  <label>Product <input name="product" value="{{ product }}" class="text-input short-input"></label>
+  <label>Batch <input name="batch" value="{{ batch }}" class="text-input short-input"></label>
+  <label>Location <input name="location" value="{{ location }}" class="text-input short-input"></label>
+  <label>Order / reference <input name="ref" value="{{ ref }}" class="text-input short-input"></label>
+  <label>What <select name="kind"><option value="">Any</option>{% for k in kinds %}<option value="{{ k }}"{{ ' selected' if k == kind }}>{{ k|replace('_', ' ') }}</option>{% endfor %}</select></label>
+  <button class="btn">Find</button>
+  {% if batch %}<a class="btn btn-quiet" href="{{ url_for('dash.wms_trace', product=product, batch=batch) }}">Trace this batch</a>{% endif %}
+</form>
+<section class="card">
+  <div class="table-wrap"><table>
+    <thead><tr><th>When (UTC)</th><th>What</th><th>Product</th><th>Batch</th><th class="num">Qty</th><th>From</th><th>To</th><th>Ref</th><th>By</th><th>Note</th></tr></thead>
+    <tbody>{% for t in rows %}
+    <tr><td class="nowrap small">{{ t.at[:16]|replace('T', ' ') }}</td><td>{{ t.kind|replace('_', ' ') }}</td><td>{{ t.product_code }}</td>
+      <td>{% if t.batch %}<a href="{{ url_for('dash.wms_trace', product=t.product_code, batch=t.batch) }}">{{ t.batch }}</a>{% endif %}</td>
+      <td class="num">{{ fmt(t.qty) }}</td><td>{{ codes.get(t.from_location, '') }}{{ (' (' ~ t.status_from ~ ')') if t.status_from and t.status_from != 'available' }}</td>
+      <td>{{ codes.get(t.to_location, '') }}{{ (' (' ~ t.status_to ~ ')') if t.status_to and t.status_to != 'available' }}</td>
+      <td>{{ t.ref_number or '' }}</td><td class="small">{{ t.by_whom or '' }}</td><td class="small">{{ t.note or '' }}</td></tr>
+    {% else %}<tr><td colspan="10" class="muted">Nothing found.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted small">The newest 500. Nothing here is ever changed or deleted; a correction is a movement of its own.</p>
+</section>
+{% endblock %}

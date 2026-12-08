@@ -1,0 +1,27 @@
+{% extends "dash/base.html" %}
+{% block title %}Trace {{ batch }}{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Trace a batch</h1><a href="{{ url_for('dash.wms_transactions') }}">← History</a></div>
+<form method="get" class="filters card">
+  <label>Product <input name="product" value="{{ product }}" class="text-input short-input"></label>
+  <label>Batch <input name="batch" value="{{ batch }}" class="text-input short-input" required data-scan></label>
+  <button class="btn">Trace</button>
+</form>
+{% if batch %}
+<section class="card">
+  <dl class="facts">
+    <div><dt>Came in on</dt><dd>{% for r in receipts %}{{ r }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</dd></div>
+    <div><dt>Went out on</dt><dd>{% for s in sales %}<a href="{{ url_for('dash.sales_detail', number=s) }}">{{ s }}</a>{{ ', ' if not loop.last }}{% else %}—{% endfor %}</dd></div>
+    <div><dt>Where it is now</dt><dd>{% for b in now %}{{ b.location }} ({{ fmt(b.qty) }}{{ ', ' ~ status_names[b.status]|lower if b.status != 'available' }}){{ ', ' if not loop.last }}{% else %}Nowhere{% endfor %}</dd></div>
+  </dl>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When (UTC)</th><th>What</th><th>Warehouse</th><th>Product</th><th class="num">Qty</th><th>From</th><th>To</th><th>Ref</th><th>By</th></tr></thead>
+    <tbody>{% for t in rows %}
+    <tr><td class="nowrap small">{{ t.at[:16]|replace('T', ' ') }}</td><td>{{ t.kind|replace('_', ' ') }}</td><td>{{ t.warehouse }}</td><td>{{ t.product_code }}</td>
+      <td class="num">{{ fmt(t.qty) }}</td><td>{{ codes.get(t.from_location, '') }}</td><td>{{ codes.get(t.to_location, '') }}</td>
+      <td>{{ t.ref_number or '' }}</td><td class="small">{{ t.by_whom or '' }}</td></tr>
+    {% else %}<tr><td colspan="9" class="muted">The WMS has no movements of batch {{ batch }}.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

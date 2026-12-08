@@ -627,6 +627,56 @@ each warehouse holds is read from Unleashed itself when one is made, not from th
   like a purchase ("transferred in", on the COGS page and its breakdown); stock transferred
   out counts as used, as stock leaving them always has.
 
+## WMS: storage locations, put-away and picking
+
+The WMS tab keeps where in each warehouse the stock is, and in what state, under Unleashed's
+numbers. Unleashed stays the system of record by warehouse, product and batch (with the costs and
+COGS); Core's ledger (`wms.py`, with `wms_ops.py` for what touches Unleashed) always adds up to it.
+The decisions behind it are in `docs/WMS_PLAN.md`.
+
+- **Starting** (WMS → Overview, per warehouse): what Unleashed holds there now goes into the
+  warehouse's **UNASSIGNED** location, by batch for products tracked by batch. Every warehouse gets
+  **INBOUND** (received, not put away), **OUTBOUND** (picked, waiting to go) and UNASSIGNED.
+- **Locations** (WMS → Locations): code, barcode (made from the code), zone, aisle, rack, level,
+  bin, storage condition and pick order (the order they're walked in when picking). **Labels**
+  print from the browser as Code 128 barcodes (`barcode128.py`), for the Zebra scanner.
+- **Statuses**: available, inbound, quality hold and staged. Inbound and held stock are never
+  allocated or picked; they're kept in Core only, so Unleashed still counts them as available.
+- **Receiving**: a purchase order received in Core goes into INBOUND (each line can be put on
+  quality hold on the receive page), with a put-away task per product and batch. A transfer
+  completed in Core into a warehouse with a ledger does the same; one out of it takes the stock
+  out of its locations.
+- **Put away** and **Move**: scan screens. The scanner types the barcode and presses Enter: Enter
+  moves to the next empty field and sends the form only when it's full. The product is the
+  product code or its barcode in Unleashed; the batch is typed or scanned as it's labelled. A put-
+  away suggests a location already holding the product, else an empty one.
+- **Stock by location**: find by product, location, barcode, batch, status or expiry; put stock
+  on quality hold and release it.
+- **Orders**: an open sales order is **released**: placed in Unleashed and its stock allocated in
+  the WMS, first expiring first (then first received, then pick order), keeping any batches
+  already on the order, never expired, held, inbound or unassigned stock. What can't be allocated
+  is a shortage, said on the order and under Exceptions. An allocation can be moved to other
+  stock, with a reason; every change is kept with the order. Released orders are picked and
+  issued in the WMS: Core's own Complete and Edit send them there.
+- **Picking**: pick lists of the released orders, in location order, printable; each line scanned
+  (location, product, batch, quantity). One that can't be picked in full is reported short: what
+  was there goes to OUTBOUND, the rest comes off the allocation and is listed under Exceptions.
+- **Outbound**: an order picked in full is **issued**: completed in Unleashed with the batches
+  picked, and its stock leaves OUTBOUND. Picked in part, it's split: the order is cut to what was
+  picked and completed, and the rest made a new parked order (a backorder). Picked stock can be
+  put back where it came from before it's issued.
+- **Reconciliation**: after every sync (and on demand), each warehouse's ledger is compared with
+  Unleashed by product and batch. More in Unleashed goes into UNASSIGNED; less is taken out of
+  UNASSIGNED first, then OUTBOUND, then storage (first expiring first). Stock taken from a real
+  location, or from quality hold, is reported under Exceptions. An order released in the WMS but
+  completed or deleted another way has its allocations given back.
+- **Every movement** is kept in `wms_transactions`, never changed or deleted, with who did it and
+  why (WMS → History); a form sent twice (a double tap) posts once. **Trace** follows a batch
+  from its receipt through every location to the orders it went out on.
+- **Access**: two areas for profiles. *WMS floor work* opens the overview, put away, picking, move
+  and stock lookup. *WMS* opens all of it: starting and reconciling, orders and allocations,
+  quality hold, goods issue, locations, exceptions and history.
+
 ## Access profiles
 
 With team accounts on, every person is either an **Admin**, who opens every tab
@@ -1266,6 +1316,10 @@ unleashedaccess/
 ├── maintenance.py      # the Maintenance tab: overview, tasks, locations, calendar, history
 ├── order_pages.py      # Making, changing, completing and receiving sales and purchase orders
 ├── stock_pages.py      # the Transactions tab: recent, history, adjustments, transfers, stock counts
+├── wms.py              # the WMS ledger: locations, balances by status, movements, allocations, picks
+├── wms_ops.py          # the WMS against Unleashed: opening balances, reconciliation, release, goods issue
+├── wms_pages.py        # the WMS tab (put away, picking, move, stock, orders, outbound, locations...)
+├── barcode128.py       # Code 128 barcodes as SVG, for location labels
 ├── stock_counts.py     # stock counts kept in Core, posted to Unleashed as an adjustment
 ├── store_orders.py     # store par levels and requests; store_order_pages.py: their pages
 ├── product_pages.py    # Products: added, copied, changed and removed in Unleashed (unleashed/product_writes.py)

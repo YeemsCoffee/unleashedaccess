@@ -1,0 +1,32 @@
+{% extends "dash/base.html" %}
+{% block title %}{{ ('Edit ' ~ location.code) if location else 'New location' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ ('Location ' ~ location.code) if location else 'New location in ' ~ names.get(w, w) }}</h1>
+  <a href="{{ url_for('dash.wms_locations') }}">← Locations</a>
+</div>
+{% if error %}<p class="recon recon-warn">! {{ error }}</p>{% endif %}
+<form method="post" class="card maint-form">
+  <input type="hidden" name="w" value="{{ location.warehouse if location else w }}">
+  <div class="filters">
+    <label>Code <input name="code" value="{{ v.code or '' }}" maxlength="40" required autofocus placeholder="A-01-02" class="text-input"></label>
+    <label>Barcode <input name="barcode" value="{{ v.barcode or '' }}" maxlength="60" class="text-input" placeholder="Made from the code"></label>
+    <label>Pick order <input type="number" name="pick_sequence" value="{{ v.pick_sequence }}" step="1" class="qty-input"></label>
+  </div>
+  <div class="filters">
+    {% for f, label in (('zone', 'Zone'), ('aisle', 'Aisle'), ('rack', 'Rack'), ('level', 'Level'), ('bin', 'Bin')) %}
+    <label>{{ label }} <input name="{{ f }}" value="{{ v[f] or '' }}" maxlength="30" class="text-input short-input"></label>{% endfor %}
+  </div>
+  <div class="filters">
+    <label>Storage condition <input name="condition" value="{{ v.condition or '' }}" maxlength="30" list="conditions" class="text-input" placeholder="Ambient, chilled, frozen"></label>
+    <label class="block">Description <input name="description" value="{{ v.description or '' }}" maxlength="200" class="text-input"></label>
+  </div>
+  <datalist id="conditions"><option>Ambient</option><option>Chilled</option><option>Frozen</option></datalist>
+  {% if not location or location.kind == 'storage' %}
+  <label class="check-field"><input type="checkbox" name="active" value="1" {{ 'checked' if v.active }}> Active (can hold stock)</label>{% endif %}
+  {% if location and location.kind != 'storage' %}<p class="muted small">{{ kind_names.get(location.kind) }}: a system location every warehouse has.</p>{% endif %}
+  <div class="run-actions"><button class="btn btn-primary">Save</button>
+    {% if not location %}<button class="btn" name="another" value="1">Save and add another</button>{% endif %}
+    <a class="btn btn-quiet" href="{{ url_for('dash.wms_locations') }}">Cancel</a></div>
+</form>
+{% endblock %}

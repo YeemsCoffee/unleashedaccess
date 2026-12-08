@@ -1,0 +1,29 @@
+{% extends "dash/base.html" %}
+{% block title %}Pick {{ a.product_code }}{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Pick <span class="muted small">{{ left }} left on list #{{ list_id }}</span></h1>
+  <a href="{{ url_for('dash.wms_pick_list', list_id=list_id) }}">← The list</a></div>
+{% if error %}<p class="recon recon-warn wms-alert" role="alert">! {{ error }}</p>{% endif %}
+<form method="post" class="card wms-scan" data-scan-form>
+  <input type="hidden" name="submission" value="{{ submission }}">
+  <div class="wms-what">Go to <span class="wms-big">{{ a.location }}</span>
+    <div><strong>{{ a.product_code }}</strong> {{ product.ProductDescription or '' }}</div>
+    {% if a.batch %}<div>Batch <strong>{{ a.batch }}</strong></div>{% endif %}
+    <div>Pick <span class="wms-big">{{ fmt(a.qty - a.picked) }}</span> for {{ a.order_number }}</div></div>
+  <label>Scan the location <input name="location" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('location', '') }}" required autofocus></label>
+  <label>Scan the product <input name="product" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('product', '') }}" required></label>
+  {% if a.batch %}<label>Scan the batch <input name="batch" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('batch', '') }}" required></label>{% endif %}
+  <label>Quantity picked <input name="qty" type="number" step="any" min="0" inputmode="decimal" class="scan-input" data-scan value="{{ typed.get('qty') or fmt(a.qty - a.picked) }}" required></label>
+  <button class="btn btn-primary wms-go">Picked</button>
+</form>
+<details class="card">
+  <summary>Can't pick it all?</summary>
+  <form method="post" class="wms-scan">
+    <input type="hidden" name="submission" value="{{ submission }}s"><input type="hidden" name="short" value="1">
+    <label>How many were there to pick <input name="qty" type="number" step="any" min="0" inputmode="decimal" class="scan-input" value="0"></label>
+    <label>What happened <input name="note" class="text-input" maxlength="200" placeholder="Not there, damaged..."></label>
+    <button class="btn">Report it short</button>
+    <p class="muted small">What was there goes to OUTBOUND; the rest comes off the order's allocation and is listed under Exceptions.</p>
+  </form>
+</details>
+{% endblock %}

@@ -181,6 +181,13 @@ def _batch_stock(choices):
     return stock
 
 
+def _in_wms(number):
+    """Whether a sales order is released, being picked or staged in the WMS."""
+    led = current_app.extensions.get("wms")
+    order = led.order(number) if led else None
+    return bool(order and order["status"] in ("released", "picking", "staged"))
+
+
 def _batch_is(batch, code, warehouse):
     """Whether a batch Unleashed listed is of product `code` in `warehouse` (its filters aren't
     relied on to have done it)."""
@@ -429,6 +436,9 @@ def sales_order_edit(number):
     if so["status"] not in OPEN_SALES:
         flash(f"{number} is {so['status'].lower()}, so it can't be changed.", "warn")
         return redirect(back)
+    if _in_wms(number):
+        flash(f"{number} is released in the WMS: cancel its release there before changing it.", "warn")
+        return redirect(url_for("dash.wms_order", number=number))
     if request.method == "GET":
         return _sales_form(found=so)
     blocked = _blocked(back)
@@ -530,6 +540,9 @@ def sales_order_batches(number):
     if so["status"] not in OPEN_SALES:
         flash(f"{number} is {so['status'].lower()}, so its batches can't be changed.", "warn")
         return redirect(back)
+    if _in_wms(number):
+        flash(f"{number} is released in the WMS: its batches are the ones allocated there.", "warn")
+        return redirect(url_for("dash.wms_order", number=number))
     tracked, available = _sales_batches(so)
     if not tracked:
         flash(f"Nothing on {number} is tracked by batch.", "ok")
@@ -563,6 +576,9 @@ def sales_order_batches(number):
 def sales_order_complete(number):
     so = _open_sales_order(number)
     back = url_for("dash.sales_detail", number=number)
+    if _in_wms(number):
+        flash(f"{number} is released in the WMS: issue it there (WMS → Outbound), or cancel its release first.", "warn")
+        return redirect(url_for("dash.wms_order", number=number))
     if so["status"] not in OPEN_SALES:
         flash(f"{number} is {so['status'].lower()}, so it can't be completed.", "warn")
         return redirect(back)
@@ -857,6 +873,7 @@ def purchase_order_receive(number):
                              batches=batches or [{"number": "", "qty": "", "expiry": ""}]))
         html = render_template("dash/purchase_receive.html", po=po, rows=rows, error=error, today=r.today,
                                complete=form.get("complete") if form else "1", known=known,
+                               wms_started=current_app.extensions["wms"].is_started(po.get("warehouse")),
                                write_problem=_write_problem())
         return (html, 400) if error else html
 
@@ -902,6 +919,17 @@ def purchase_order_receive(number):
         return page(_failed(e))
     _saved("PurchaseOrders", received)
     _done("Received and completed" if complete else "Received", number)
+    holds = {l["guid"] for l in po["lines"] if form.get(f"hold-{l['guid']}")}
+    try:
+        import wms_ops
+        tasks = wms_ops.received(current_app, po, receipts, holds, _person())
+    except Exception as e:  # noqa: BLE001 - received in Unleashed; the reconciliation puts it in UNASSIGNED
+        current_app.logger.warning("WMS receipt of %s failed: %s", number, e)
+        flash(f"Received in Unleashed, but not into the WMS ({e}): it'll show in UNASSIGNED after the next sync.", "warn")
+        tasks = None
+    if tasks:
+        flash(f"In INBOUND{' (some on quality hold)' if holds else ''}: {tasks} put-away{'s' if tasks != 1 else ''} "
+              "waiting under WMS → Put away.", "ok")
     made = [f"{b['number']} ({po_line['product_code']})" for po_line in po["lines"]
             for b in receipts.get(po_line["guid"], {}).get("batches") or [] if b.get("new")]
     if made:

@@ -1,0 +1,31 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head, status_tag %}
+{% block title %}Move stock{% endblock %}
+{% block content %}
+{{ wms_head("Move stock", w, warehouses, names) }}
+{% if error %}<p class="recon recon-warn wms-alert" role="alert">! {{ error }}</p>{% endif %}
+{% if not source %}
+<form method="get" class="card wms-scan" data-scan-form>
+  <p class="muted">Between locations in {{ names.get(w, w) }} (to another warehouse, use a transfer). Start with where it is now:
+    UNASSIGNED to place stock the ledger doesn't know the place of.</p>
+  <label>Scan the location it's in <input name="from" class="scan-input" data-scan autocomplete="off" value="{{ scanned }}" required autofocus></label>
+  <button class="btn btn-primary wms-go">Next</button>
+</form>
+{% else %}
+<form method="post" class="card wms-scan" data-scan-form>
+  <input type="hidden" name="submission" value="{{ submission }}"><input type="hidden" name="from" value="{{ source.code }}">
+  <p>From <strong>{{ source.code }}</strong> · <a href="{{ url_for('dash.wms_move') }}">another location</a></p>
+  {% if rows %}
+  <fieldset class="wms-choices"><legend>What moves</legend>
+    {% for r in rows %}<label class="wms-choice"><input type="radio" name="balance" value="{{ r.id }}" {{ 'checked' if (typed.get('balance') == r.id|string) or (loop.first and rows|length == 1) }} required>
+      <span><strong>{{ r.product_code }}</strong> {{ products.get(r.product_code) or '' }}{{ (' · batch ' ~ r.batch) if r.batch }}{{ (' · exp ' ~ r.expiry) if r.expiry }}
+      · {{ fmt(r.qty - r.allocated) }} free {{ status_tag(r.status, status_names) if r.status != 'available' }}</span></label>{% endfor %}
+  </fieldset>
+  <label>Quantity <input name="qty" type="number" step="any" min="0" inputmode="decimal" class="scan-input" data-scan value="{{ typed.get('qty', '') }}" required autofocus></label>
+  <label>Scan where it goes <input name="to" class="scan-input" data-scan autocomplete="off" value="{{ typed.get('to', '') }}" required></label>
+  <label>Note <input name="note" class="text-input" value="{{ typed.get('note', '') }}" maxlength="200"></label>
+  <button class="btn btn-primary wms-go">Move</button>
+  {% else %}<p class="muted">Nothing free to move here (allocated stock moves by changing the order's allocation).</p>{% endif %}
+</form>
+{% endif %}
+{% endblock %}

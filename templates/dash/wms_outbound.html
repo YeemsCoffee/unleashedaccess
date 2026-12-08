@@ -1,0 +1,35 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}Outbound{% endblock %}
+{% block content %}
+{{ wms_head("Outbound", w, warehouses, names) }}
+<section class="card">
+  <p class="muted">Picked orders waiting in OUTBOUND. <strong>Issue</strong> completes the order in Unleashed with the batches
+    picked: the stock leaves there and here. Picked in part, it's split: what was picked goes; the rest becomes a new
+    parked order (a backorder).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Order</th><th>WMS</th><th class="num">Picked</th><th class="num">Asked</th><th></th></tr></thead>
+    <tbody>{% for o in orders %}
+    <tr><td><a href="{{ url_for('dash.wms_order', number=o.order_number) }}">{{ o.order_number }}</a></td><td>{{ o.status|capitalize }}
+        {% if o.waiting %}<span class="small muted">· {{ o.waiting }} line{{ 's' if o.waiting != 1 }} not picked</span>{% endif %}</td>
+      <td class="num">{{ fmt(o.picked) }}</td><td class="num">{{ fmt(o.asked) }}</td>
+      <td class="nowrap">{% if o.status == 'staged' %}
+        <form method="post" action="{{ url_for('dash.wms_issue', number=o.order_number) }}" class="inline-form"
+              onsubmit='return confirm({{ ("Issue " ~ o.order_number ~ "? It's completed in Unleashed and the stock leaves.")|tojson }})'>
+          <button class="btn btn-primary">Issue</button></form>
+        {% elif o.picked %}
+        <form method="post" action="{{ url_for('dash.wms_issue', number=o.order_number) }}" class="inline-form"
+              onsubmit='return confirm({{ ("Issue what's picked of " ~ o.order_number ~ " and make a backorder of the rest?")|tojson }})'>
+          <input type="hidden" name="split" value="1"><button class="btn">Issue picked, backorder the rest</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">Nothing picked is waiting.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>In OUTBOUND</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Product</th><th>Batch</th><th class="num">Quantity</th></tr></thead>
+    <tbody>{% for b in staged %}<tr><td>{{ b.product_code }}</td><td>{{ b.batch or '—' }}</td><td class="num">{{ fmt(b.qty) }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">Empty.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

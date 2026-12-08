@@ -1,0 +1,26 @@
+{% extends "dash/base.html" %}
+{% block title %}Pick list #{{ pick_list.id }}{% endblock %}
+{% block content %}
+<div class="page-head no-print">
+  <h1>Pick list #{{ pick_list.id }} <span class="muted small">{{ names.get(pick_list.warehouse, pick_list.warehouse) }} · {{ pick_list.status }}</span></h1>
+  <a href="{{ url_for('dash.wms_picks') }}">← Picking</a>
+</div>
+<div class="page-actions no-print">
+  {% set first = (lines|selectattr('status', 'equalto', 'allocated')|list)[:1] %}
+  {% if first %}<a class="btn btn-primary" href="{{ url_for('dash.wms_pick_line', list_id=pick_list.id, allocation_id=first[0].id) }}">Start picking with the scanner</a>{% endif %}
+  <button class="btn" type="button" onclick="window.print()">Print</button>
+</div>
+<section class="card wms-print">
+  <h2 class="print-only">Pick list #{{ pick_list.id }} · {{ names.get(pick_list.warehouse, pick_list.warehouse) }} · {{ pick_list.created_at[:10] }}</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>#</th><th>Location</th><th>Product</th><th>Batch</th><th class="num">Qty</th><th>Order</th><th class="num">Picked</th><th class="no-print"></th></tr></thead>
+    <tbody>{% for l in lines %}
+    <tr class="{{ 'muted' if l.status != 'allocated' }}"><td>{{ loop.index }}</td><td><strong>{{ l.location }}</strong></td>
+      <td>{{ l.product_code }} <div class="muted small">{{ products.get(l.product_code) or '' }}</div></td><td>{{ l.batch or '—' }}</td>
+      <td class="num"><strong>{{ fmt(l.qty) }}</strong></td><td>{{ l.order_number }}</td><td class="num">{{ fmt(l.picked) if l.status != 'allocated' else '☐' }}</td>
+      <td class="no-print">{% if l.status == 'allocated' %}<a href="{{ url_for('dash.wms_pick_line', list_id=pick_list.id, allocation_id=l.id) }}">Pick</a>{% else %}{{ l.status }}{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="muted small">In location order. Picked stock goes to OUTBOUND.</p>
+</section>
+{% endblock %}

@@ -1210,3 +1210,25 @@ function fromTemplate(id, values) {
   code.addEventListener("input", function () { if (code.value !== suggested) suggested = ""; });
   if (!code.value) suggest();
 })();
+
+/* WMS scan screens: a Zebra scanner types the barcode and presses Enter. Enter in a field moves
+   to the next empty one, and sends the form only when they're all filled, so a scan never sends
+   it half done. */
+(function () {
+  "use strict";
+  document.querySelectorAll("[data-scan-form]").forEach(function (form) {
+    form.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || !e.target.matches("input")) return;
+      var fields = Array.prototype.slice.call(form.querySelectorAll("input[data-scan], input[required]"))
+        .filter(function (i) { return i.type !== "hidden" && i.type !== "radio" && !i.disabled; });
+      var empty = fields.filter(function (i) { return !i.value.trim(); });
+      if (!e.target.value.trim()) { e.preventDefault(); return; }
+      var next = empty.filter(function (i) { return i !== e.target; })[0];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+        if (next.select) next.select();
+      }
+    });
+  });
+})();

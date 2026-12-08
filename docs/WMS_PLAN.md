@@ -1,6 +1,7 @@
 # WMS: storage locations and sales order picking
 
-Status: reviewed, not built. These are the decisions made so far, and the plan they fit into.
+Status: built (all eight phases); see "WMS" in the README for how it works. Partial shipments split the
+order until the Sales Shipments API is proven in the sandbox.
 
 ## The design
 
@@ -18,7 +19,7 @@ difference in an UNASSIGNED location and flags it.
 | 3 | Lot numbers | Ignored for now: no supplier lot field. Batch-tracked products keep the batch number entered on receipt, because Unleashed requires it on receipts and sales; when a delivery has none, New batch number on the receive page makes one (product code and date). |
 | 4 | Inbound staging | Stock received but not put away is a separate status in Core, never allocated. Unleashed counts it as available. No override. |
 | 5 | Scanner | Standard Zebra scanner, used as keyboard input (it types the barcode and presses Enter). Scan screens have a focused field that acts on Enter; location labels print as Code 128. |
-| 6 | Where to start | Open. |
+| 6 | Where to start | All phases, in order. |
 
 ## Built since the review
 

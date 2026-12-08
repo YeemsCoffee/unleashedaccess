@@ -1,0 +1,24 @@
+{% extends "dash/base.html" %}
+{% from "dash/_wms.html" import wms_head %}
+{% block title %}Picking{% endblock %}
+{% block content %}
+{{ wms_head("Picking", w, warehouses, names) }}
+<section class="card">
+  <h2>Waiting for a pick list</h2>
+  <form method="post" action="{{ url_for('dash.wms_pick_new') }}">
+    <input type="hidden" name="w" value="{{ w }}">
+    {% for o in waiting %}<label class="check-field"><input type="checkbox" name="order" value="{{ o.order_number }}" checked> {{ o.order_number }}
+      <span class="muted small">released {{ o.released_at[:10] }}</span></label>
+    {% else %}<p class="muted">Nothing: release orders under WMS → Orders.</p>{% endfor %}
+    {% if waiting %}<div class="run-actions"><button class="btn btn-primary">Make a pick list</button></div>{% endif %}
+  </form>
+</section>
+<section class="card">
+  <h2>Pick lists</h2>
+  <div class="wms-cards">{% for p in lists %}
+    <a class="wms-task" href="{{ url_for('dash.wms_pick_list', list_id=p.id) }}"><strong>Pick list #{{ p.id }}</strong>
+      <span class="wms-task-qty">{{ p.left }} left</span>
+      <span class="small">{{ p.lines }} line{{ 's' if p.lines != 1 }} · {{ p.orders|join(', ') }} · {{ p.status }}</span></a>
+  {% else %}<p class="muted">None yet.</p>{% endfor %}</div>
+</section>
+{% endblock %}

@@ -26,6 +26,8 @@
     <div class="filters">
       <label>Arrived{% if l.stock_per_unit %} ({{ l.order_unit }}){% endif %} <input class="qty-input" type="number" name="qty-{{ l.guid }}" value="{{ l.typed }}" min="0" step="any" required></label>
     </div>
+    {% if wms_started %}<label class="check-field"><input type="checkbox" name="hold-{{ l.guid }}" value="1" {{ 'checked' if request.form.get('hold-' ~ l.guid) }}>
+      Quality hold: it goes into INBOUND on hold, never picked until released (Unleashed still counts it as available)</label>{% endif %}
     {% if l.tracked %}
     <div data-order-batches class="receive-batches" data-product="{{ l.product_code }}">
       <p class="muted small">Tracked by batch: the batch numbers and expiry of what arrived. A number that isn't in Unleashed yet

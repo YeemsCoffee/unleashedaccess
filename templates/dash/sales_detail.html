@@ -20,10 +20,13 @@
   {% if needs_batches %}<p class="recon recon-warn">! {{ needs_batches|length }} product{{ 's' if needs_batches|length != 1 }} tracked by batch
     {{ "don't" if needs_batches|length != 1 else "doesn't" }} have {{ 'their' if needs_batches|length != 1 else 'its' }} batches yet
     ({{ needs_batches|join(', ') }}): assign them before packing, so the slip says which to pick.</p>{% endif %}
+  {% if wms_order %}<p class="recon">This order is {{ wms_order.status }} in the WMS: it's picked and issued there.
+    <a href="{{ url_for('dash.wms_order', number=so.number) }}">Open it in the WMS</a>.</p>{% endif %}
   <div class="run-actions">
-    {% if tracked %}<a class="btn {{ 'btn-primary' if needs_batches }}" href="{{ url_for('dash.sales_order_batches', number=so.number) }}">{{ 'Assign batches…' if needs_batches else 'Change batches…' }}</a>{% endif %}
+    {% if wms_started and not wms_order %}<a class="btn btn-primary" href="{{ url_for('dash.wms_order', number=so.number) }}">Release for picking (WMS)…</a>{% endif %}
+    {% if tracked and not wms_order %}<a class="btn {{ 'btn-primary' if needs_batches and not wms_started }}" href="{{ url_for('dash.sales_order_batches', number=so.number) }}">{{ 'Assign batches…' if needs_batches else 'Change batches…' }}</a>{% endif %}
     <a class="btn" href="{{ url_for('dash.sales_order_slip', number=so.number) }}" target="_blank" rel="noopener">Print packing slip</a>
-    <a class="btn {{ 'btn-primary' if not needs_batches }}" href="{{ url_for('dash.sales_order_complete', number=so.number) }}">Complete…</a>
+    {% if not wms_order %}<a class="btn {{ 'btn-primary' if not needs_batches and not wms_started }}" href="{{ url_for('dash.sales_order_complete', number=so.number) }}">Complete…</a>{% endif %}
     <a class="btn" href="{{ url_for('dash.sales_order_edit', number=so.number) }}">Edit</a>
     {% if so.status == 'Parked' %}<form method="post" action="{{ url_for('dash.sales_order_delete', number=so.number) }}"
       onsubmit='return confirm({{ ("Delete " ~ so.number ~ " in Unleashed?")|tojson }})'><button class="btn btn-quiet">Delete</button></form>{% endif %}
