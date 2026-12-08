@@ -65,11 +65,12 @@
   </dl>
   {% if so.comments %}<p class="note"><strong>Note:</strong> {{ so.comments }}</p>{% endif %}
   <table>
-    <thead><tr><th style="width:34px">Packed</th><th>Product</th><th class="num">Quantity</th><th>Batch</th></tr></thead>
+    <thead><tr><th style="width:34px">Packed</th><th class="num" style="width:28px">#</th><th>Product</th><th class="num">Quantity</th><th>Batch</th></tr></thead>
     <tbody>
     {% for l in so.lines %}
     <tr>
       <td><span class="box"></span></td>
+      <td class="num">{{ loop.index }}</td>
       <td><strong>{{ l.description or l.product_code }}</strong><div class="code">{{ l.product_code }}</div></td>
       <td class="num"><span class="qty">{{ l.qty|qty }}</span>{% if units.get(l.product_code) %} {{ units[l.product_code] }}{% endif %}</td>
       <td>{% for b in l.batches %}<div><span class="batch">{{ b.number }}</span> × {{ b.qty|qty }}{% set e = expiry.get((l.product_code, b.number)) %}{% if e %}
@@ -80,7 +81,7 @@
     </tr>
     {% endfor %}
     </tbody>
-    <tfoot><tr><td></td><td><strong>{{ so.lines|length }} line{{ 's' if so.lines|length != 1 }}</strong></td>
+    <tfoot><tr><td></td><td></td><td><strong>{{ so.lines|length }} line{{ 's' if so.lines|length != 1 }}</strong></td>
       <td></td><td></td></tr></tfoot>
   </table>
   <div class="sign"><div>Packed by</div><div>Checked by</div><div>Received by</div></div>

@@ -16,10 +16,10 @@
     A completed order can't be changed or deleted.</p>
   {% endif %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Product</th><th class="num">Quantity</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
-    <tbody>{% for l in so.lines %}<tr><td>{{ l.product_code }} <span class="muted">{{ l.description }}</span></td><td class="num">{{ l.qty|qty }}</td>
+    <thead><tr><th class="line-no">#</th><th>Product</th><th class="num">Quantity</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
+    <tbody>{% for l in so.lines %}<tr><td class="line-no">{{ loop.index }}</td><td>{{ l.product_code }} <span class="muted">{{ l.description }}</span></td><td class="num">{{ l.qty|qty }}</td>
       <td class="num">{{ l.unit_price|money }}</td><td class="num">{{ l.line_total|money }}</td></tr>{% endfor %}</tbody>
-    <tfoot><tr><td colspan="3">Total (with tax)</td><td class="num">{{ so.total|money }}</td></tr></tfoot>
+    <tfoot><tr><td colspan="4">Total (with tax)</td><td class="num">{{ so.total|money }}</td></tr></tfoot>
   </table></div>
 
   {% for l in tracked %}

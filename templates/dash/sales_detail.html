@@ -32,13 +32,13 @@
   <div class="run-actions"><a class="btn" href="{{ url_for('dash.sales_order_slip', number=so.number) }}" target="_blank" rel="noopener">Print packing slip</a>
     <a class="btn" href="{{ url_for('dash.sales_order_credit', number=so.number) }}">Credit / return…</a></div>{% endif %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Product</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Line total</th><th class="num">Avg landed cost</th><th class="num">Line cost</th></tr></thead>
-    <tbody>{% for l in so.lines %}<tr><td>{{ l.product_code }}</td><td>{{ l.description }}{% if l.batches %}<div class="muted small">Batch {% for b in l.batches %}{{ b.number }} ({{ b.qty|qty }}){{ ', ' if not loop.last }}{% endfor %}{% if l.guid in part %} <span class="due-late">doesn't cover all {{ l.qty|qty }}</span>{% endif %}</div>
+    <thead><tr><th class="line-no">#</th><th>Product</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Line total</th><th class="num">Avg landed cost</th><th class="num">Line cost</th></tr></thead>
+    <tbody>{% for l in so.lines %}<tr><td class="line-no">{{ loop.index }}</td><td>{{ l.product_code }}</td><td>{{ l.description }}{% if l.batches %}<div class="muted small">Batch {% for b in l.batches %}{{ b.number }} ({{ b.qty|qty }}){{ ', ' if not loop.last }}{% endfor %}{% if l.guid in part %} <span class="due-late">doesn't cover all {{ l.qty|qty }}</span>{% endif %}</div>
       {% elif l.product_code in tracked and so.status in ('Parked', 'Placed', 'Backordered') %}<div class="small due-late">Batch not assigned</div>{% endif %}</td><td class="num">{{ l.qty|qty }}</td><td class="num">{{ l.unit_price|money }}</td><td class="num">{{ l.line_total|money }}</td><td class="num">{{ l.unit_cost|money }}</td><td class="num">{{ l.cost|money }}</td></tr>{% endfor %}</tbody>
     <tfoot>
-      <tr><td colspan="4">Sub total</td><td class="num">{{ so.subtotal|money }}</td><td></td><td class="num">{{ so.cost|money }}</td></tr>
-      <tr><td colspan="4">Tax</td><td class="num">{{ so.tax|money }}</td><td colspan="2"></td></tr>
-      <tr><td colspan="4"><strong>Total</strong></td><td class="num"><strong>{{ so.total|money }}</strong></td><td>Margin</td><td class="num">{{ so.margin|money }}</td></tr>
+      <tr><td colspan="5">Sub total</td><td class="num">{{ so.subtotal|money }}</td><td></td><td class="num">{{ so.cost|money }}</td></tr>
+      <tr><td colspan="5">Tax</td><td class="num">{{ so.tax|money }}</td><td colspan="2"></td></tr>
+      <tr><td colspan="5"><strong>Total</strong></td><td class="num"><strong>{{ so.total|money }}</strong></td><td>Margin</td><td class="num">{{ so.margin|money }}</td></tr>
     </tfoot>
   </table></div>
 </section>

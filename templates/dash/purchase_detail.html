@@ -41,17 +41,17 @@
   {% elif po.status == 'Complete' %}
   <div class="run-actions"><a class="btn" href="{{ url_for('dash.purchase_order_return', number=po.number) }}">Return to supplier…</a></div>{% endif %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Product</th><th>Description</th><th class="num">Ordered</th><th class="num">Received</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
-    <tbody>{% for l in po.lines %}<tr><td>{{ l.product_code }}</td><td>{{ l.description }}</td><td class="num">{{ l.order_qty|qty }}{% if l.stock_per_unit %} {{ l.order_unit }}<div class="muted small">{{ l.qty|qty }} into stock ({{ l.stock_per_unit|qty }} in each)</div>{% endif %}</td><td class="num">{{ l.order_received|qty }}</td><td class="num">{{ l.order_price|money }}{% if l.stock_per_unit %}<div class="muted small">per {{ l.order_unit }}</div>{% endif %}{% set w = was.get(l.product_code) %}{% if w and w.change is not none and (w.change|abs) >= 0.005 %}<div class="small {{ 'due-late' if (w.change|abs) >= 0.02 else 'muted' }}" title="{{ w.previous_number }}">was {{ w.previous|money }}: {{ '+' if w.change > 0 }}{{ '%.1f'|format(w.change * 100) }}%</div>{% endif %}</td><td class="num">{{ l.line_total|money }}</td></tr>{% endfor %}</tbody>
+    <thead><tr><th class="line-no">#</th><th>Product</th><th>Description</th><th class="num">Ordered</th><th class="num">Received</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
+    <tbody>{% for l in po.lines %}<tr><td class="line-no">{{ loop.index }}</td><td>{{ l.product_code }}</td><td>{{ l.description }}</td><td class="num">{{ l.order_qty|qty }}{% if l.stock_per_unit %} {{ l.order_unit }}<div class="muted small">{{ l.qty|qty }} into stock ({{ l.stock_per_unit|qty }} in each)</div>{% endif %}</td><td class="num">{{ l.order_received|qty }}</td><td class="num">{{ l.order_price|money }}{% if l.stock_per_unit %}<div class="muted small">per {{ l.order_unit }}</div>{% endif %}{% set w = was.get(l.product_code) %}{% if w and w.change is not none and (w.change|abs) >= 0.005 %}<div class="small {{ 'due-late' if (w.change|abs) >= 0.02 else 'muted' }}" title="{{ w.previous_number }}">was {{ w.previous|money }}: {{ '+' if w.change > 0 }}{{ '%.1f'|format(w.change * 100) }}%</div>{% endif %}</td><td class="num">{{ l.line_total|money }}</td></tr>{% endfor %}</tbody>
     <tfoot>
-      <tr><td colspan="5">Goods</td><td class="num">{{ po.goods|money }}</td></tr>
+      <tr><td colspan="6">Goods</td><td class="num">{{ po.goods|money }}</td></tr>
       {% for c in po.cost_lines %}
-      <tr><td colspan="5">Cost line: {{ c.description }}{{ ' (' ~ c.supplier ~ ')' if c.supplier }}</td><td class="num">{{ c.amount|money }}</td></tr>
+      <tr><td colspan="6">Cost line: {{ c.description }}{{ ' (' ~ c.supplier ~ ')' if c.supplier }}</td><td class="num">{{ c.amount|money }}</td></tr>
       {% else %}
-      <tr><td colspan="5">Cost lines (shipping)</td><td class="num">{{ 0|money }}</td></tr>
+      <tr><td colspan="6">Cost lines (shipping)</td><td class="num">{{ 0|money }}</td></tr>
       {% endfor %}
-      <tr><td colspan="5">Tax</td><td class="num">{{ po.tax|money }}</td></tr>
-      <tr><td colspan="5"><strong>Total</strong></td><td class="num"><strong>{{ (po.total + po.tax)|money }}</strong></td></tr>
+      <tr><td colspan="6">Tax</td><td class="num">{{ po.tax|money }}</td></tr>
+      <tr><td colspan="6"><strong>Total</strong></td><td class="num"><strong>{{ (po.total + po.tax)|money }}</strong></td></tr>
     </tfoot>
   </table></div>
 </section>

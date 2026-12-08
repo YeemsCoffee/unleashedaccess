@@ -683,3 +683,14 @@ fieldset.simptww-part h3 { font-size: 13px; margin: 4px 0 2px; color: var(--text
 .products-list td form { display: inline; }
 .product-form h2 { margin-top: 22px; }
 .product-form h2:first-of-type { margin-top: 0; }
+
+/* Line numbers on orders and transfers: "#" before each line. On a form they count the rows as
+   they're added and removed (a CSS counter); on a page they're the order's lines in order. */
+.line-no { width: 2.4em; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; padding-right: 6px; }
+tbody[data-lines] { counter-reset: order-line; }
+tbody[data-lines] > tr[data-line] { counter-increment: order-line; }
+tbody[data-lines] > tr[data-line] > td.line-no::before { content: counter(order-line); }
+.line-no-tag { display: inline-block; min-width: 1.6em; padding: 1px 6px; margin-right: 2px; border-radius: 999px;
+  background: var(--line); color: var(--text-muted); font-size: 12px; text-align: center;
+  font-variant-numeric: tabular-nums; }

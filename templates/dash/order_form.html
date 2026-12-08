@@ -5,6 +5,7 @@
 {% block content %}
 {% macro line_row(l, products) -%}
   <tr data-line>
+    <td class="line-no" aria-hidden="true"></td>
     <td><input type="hidden" name="line_guid" value="{{ l.guid or '' }}">
       <input name="product" class="line-product" list="order-products" value="{{ l.product_code or '' }}" autocomplete="off"
         placeholder="Type a product code or name" aria-label="Product">
@@ -87,9 +88,9 @@
   {% endif %}
   <h2>Products</h2>
   <div class="table-wrap"><table class="order-lines">
-    <thead><tr><th>Product</th><th class="num">Quantity</th>{% if not sales %}<th>Unit</th>{% endif %}<th class="num">{{ 'Unit price' if sales else 'Price per unit' }}</th><th class="num">Line total</th><th></th></tr></thead>
+    <thead><tr><th class="line-no">#</th><th>Product</th><th class="num">Quantity</th>{% if not sales %}<th>Unit</th>{% endif %}<th class="num">{{ 'Unit price' if sales else 'Price per unit' }}</th><th class="num">Line total</th><th></th></tr></thead>
     <tbody data-lines>{% for l in lines %}{{ line_row(l, product_options) }}{% endfor %}</tbody>
-    <tfoot><tr><td colspan="{{ 3 if sales else 4 }}">Sub total <span class="muted small">(before tax)</span></td><td class="num" data-subtotal></td><td></td></tr></tfoot>
+    <tfoot><tr><td colspan="{{ 4 if sales else 5 }}">Sub total <span class="muted small">(before tax)</span></td><td class="num" data-subtotal></td><td></td></tr></tfoot>
   </table></div>
   <template id="order-line-template">{{ line_row({'guid': None, 'product_code': '', 'qty': None, 'unit_price': None}, product_options) }}</template>
   <datalist id="order-products">{% for p in product_options %}<option value="{{ p.code }}">{{ p.code }} · {{ p.name }}</option>{% endfor %}</datalist>
