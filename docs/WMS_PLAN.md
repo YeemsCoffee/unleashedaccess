@@ -20,6 +20,12 @@ difference in an UNASSIGNED location and flags it.
 | 5 | Scanner | Standard Zebra scanner, used as keyboard input (it types the barcode and presses Enter). Scan screens have a focused field that acts on Enter; location labels print as Code 128. |
 | 6 | Where to start | Open. |
 
+## Built since the review
+
+- Warehouse transfers choose batches like sales orders do. Unleashed's API takes no batches
+  on transfers, so Core keeps them and corrects Unleashed's choice after completing.
+- Receiving shows the batches already there and makes a batch number when a delivery has none.
+
 ## Phases
 
 1. Foundation: ledger tables, the posting service (atomic, locked, double-submit safe), roles,

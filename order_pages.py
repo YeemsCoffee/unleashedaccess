@@ -816,6 +816,10 @@ def purchase_order_receive(number):
     r = reports()
     tracked = {l["guid"] for l in po["lines"] if r.batch_tracked(l["product_code"])}
     form = request.form
+    # The batches there are already of the products tracked by batch: one typed that's among them
+    # adds to it; any other is made when it's received.
+    known = _batch_stock({"product_options": [{"code": l["product_code"], "batch": True} for l in po["lines"]
+                                              if l["guid"] in tracked]})
 
     def page(error=None):
         rows = []
@@ -828,7 +832,8 @@ def purchase_order_receive(number):
                              tracked=l["guid"] in tracked,
                              batches=batches or [{"number": "", "qty": "", "expiry": ""}]))
         html = render_template("dash/purchase_receive.html", po=po, rows=rows, error=error, today=r.today,
-                               complete=form.get("complete") if form else "1", write_problem=_write_problem())
+                               complete=form.get("complete") if form else "1", known=known,
+                               write_problem=_write_problem())
         return (html, 400) if error else html
 
     if request.method == "GET":
@@ -850,10 +855,15 @@ def purchase_order_receive(number):
                     continue
                 if not (n or "").strip() or not _number(q):
                     return page(f"Give each batch of {l['product_code']} a number and a quantity.")
-                batches.append({"number": n.strip()[:50], "qty": _number(q), "expiry": _date(e)})
+                number = n.strip()[:50]
+                there = next((b for b in known.get(l["product_code"], []) if b["number"] == number), None)
+                expiry = _date(e) or (dt.date.fromisoformat(there["expiry"]) if there and there.get("expiry") else None)
+                batches.append({"number": number, "qty": _number(q), "expiry": expiry, "new": there is None})
             if not batches:
-                return page(f"{l['product_code']} is tracked by batch: enter the batch number (and expiry) "
-                            "of what arrived.")
+                return page(f"{l['product_code']} is tracked by batch: enter the batch number (and expiry) of what "
+                            "arrived, or make one with New batch number.")
+            if len({b["number"] for b in batches}) < len(batches):
+                return page(f"A batch of {l['product_code']} is on two rows: put it on one.")
         receipts[l["guid"]] = {"qty": qty, "batches": batches}
     for c in po["cost_lines"]:  # charges on the order (freight, fuel surcharge) are received with it
         if c.get("field") == "PurchaseOrderLines" and c.get("guid"):
@@ -868,6 +878,10 @@ def purchase_order_receive(number):
         return page(_failed(e))
     _saved("PurchaseOrders", received)
     _done("Received and completed" if complete else "Received", number)
+    made = [f"{b['number']} ({po_line['product_code']})" for po_line in po["lines"]
+            for b in receipts.get(po_line["guid"], {}).get("batches") or [] if b.get("new")]
+    if made:
+        flash(f"New batch{'es' if len(made) > 1 else ''} made in Unleashed: {', '.join(made)}.", "ok")
     _sync_soon()
     return redirect(back)
 

@@ -19,12 +19,19 @@
   <div class="table-wrap"><table>
     <thead><tr><th>Product</th><th class="num">Quantity</th>{% if t.completed %}<th class="num">Unit cost</th><th class="num">Value</th>{% endif %}<th>Note</th></tr></thead>
     <tbody>{% for l in t.lines %}
-    <tr><td>{{ l.product_code }} <div class="muted small">{{ l.description or '' }}</div></td><td class="num">{{ l.qty|qty }}</td>
+    {% set picked = chosen.get(l.guid) %}{% set went = (result.moved.get(l.product_code) if result else None) %}
+    <tr><td>{{ l.product_code }} <div class="muted small">{{ l.description or '' }}</div>
+      {% if t.completed and went %}<div class="small">Batches moved: {% for b in went %}{{ b.number }} × {{ b.qty|qty }}{{ ', ' if not loop.last }}{% endfor %}</div>
+      {% elif picked %}<div class="small">Batches: {% for b in picked %}{{ b.number }} × {{ b.qty|qty }}{{ ', ' if not loop.last }}{% endfor %}</div>
+      {% elif l.product_code in tracked and not t.completed %}<div class="small due-late">Tracked by batch: choose its batches (Edit) before completing.</div>{% endif %}</td>
+      <td class="num">{{ l.qty|qty }}</td>
       {% if t.completed %}<td class="num">{{ l.unit_cost|money if l.unit_cost is not none else '—' }}</td><td class="num">{{ l.value|money if l.value is not none else '—' }}</td>{% endif %}
       <td>{{ l.comments or '' }}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">No lines.</td></tr>{% endfor %}</tbody>
   </table></div>
   {% if t.comments %}<p class="instructions">{{ t.comments }}</p>{% endif %}
+  {% if result and result.outcome == 'differs' %}<p class="recon recon-warn">! {{ result.note }}</p>
+  {% elif result and result.outcome == 'corrected' %}<p class="muted small">{{ result.note }}</p>{% endif %}
   {% if t.status in open_statuses %}
   <div class="run-actions">
     <form method="post" action="{{ url_for('dash.transfer_complete', number=t.number) }}"

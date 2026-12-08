@@ -33,7 +33,7 @@ APP_TABLES = ("unleashed_api_log", "ul_records", "ul_documents", "ul_stock_snaps
               "store_pars", "store_requests", "store_request_lines", "user_prefs",
               "vendor_delivery_rules", "vendor_reorder", "forecast_models",
               "square_locations", "square_days", "square_sales",
-              "waste_entries")
+              "waste_entries", "transfer_batches", "transfer_batch_results")
 
 
 def sqlite_database(testcase):
@@ -1774,6 +1774,96 @@ class StockTransactionTests(unittest.TestCase):
         self.assertIn("Completed", self.c.get(f"/transfers/{number}").get_data(as_text=True))
         self.assertEqual(self.c.post(f"/transfers/{number}/delete").status_code, 302)
         self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")  # a completed one stays
+
+    def _batches_in(self, code, warehouse):
+        return {b["Number"]: b["Quantity"] for b in self.ds.batches
+                if b["ProductCode"] == code and b["WarehouseCode"] == warehouse and b["Quantity"] > 1e-9}
+
+    def test_a_transfer_moves_the_batches_chosen_for_it(self):
+        self.ds.add_batch("VSC-HG", "GDN", "VSC-HG-B", 3.0, TODAY + dt.timedelta(days=30))
+        gdn = sorted(((b["ExpiryDate"] or dt.date.max, b["Number"], b["Quantity"]) for b in self.ds.batches
+                      if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1))
+        self.assertGreaterEqual(len(gdn), 2)
+        later = gdn[1][1]  # not the first expiring, which Unleashed would take itself
+        form = self.c.get("/transfers/new").get_data(as_text=True)
+        self.assertIn("data-batch-stock", form)
+        self.assertIn("data-batches-value", form)
+        # Completing needs the batches; they have to add up to what moves.
+        none = self.c.post("/transfers/new", data={"source": "GDN", "destination": "COM", "product": ["VSC-HG"],
+                                                   "qty": ["1"], "line_guid": [""], "line_comment": [""], "batches": [""],
+                                                   "then": "complete"})
+        self.assertIn("choose the batches it moves", none.get_data(as_text=True))
+        wrong = self.c.post("/transfers/new", data={"source": "GDN", "destination": "COM", "product": ["VSC-HG"],
+                                                    "qty": ["1"], "line_guid": [""], "line_comment": [""],
+                                                    "batches": [json.dumps([[later, 2]])], "then": "park"})
+        self.assertIn("add up to 2, not the 1", wrong.get_data(as_text=True))
+        self.assertEqual(self.ds.transfers, [])
+        before_gdn, before_com = self._batches_in("VSC-HG", "GDN"), self._batches_in("VSC-HG", "COM")
+        adjustments = len(self.ds.stock_adjustments)
+        res = self._post("/transfers/new", source="GDN", destination="COM", product=["VSC-HG", "MILK-WHL-GAL"],
+                         qty=["1", "2"], line_guid=["", ""], line_comment=["", ""],
+                         batches=[json.dumps([[later, 1]]), ""], then="park")
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        page = self.c.get(f"/transfers/{number}").get_data(as_text=True)
+        self.assertIn(f"Batches: {later} × 1", page)
+        edit = self.c.get(f"/transfers/{number}/edit").get_data(as_text=True)
+        self.assertIn(json.dumps([[later, 1.0]]).replace('"', "&#34;"), edit)
+        self._post(f"/transfers/{number}/complete")
+        self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
+        after_gdn, after_com = self._batches_in("VSC-HG", "GDN"), self._batches_in("VSC-HG", "COM")
+        # Unleashed took the first expiring; Core swapped it back to the batch chosen.
+        self.assertAlmostEqual(after_gdn.get(later, 0), before_gdn[later] - 1)
+        self.assertAlmostEqual(after_gdn.get(gdn[0][1], 0), before_gdn[gdn[0][1]])
+        self.assertAlmostEqual(after_com.get(later, 0), before_com.get(later, 0) + 1)
+        self.assertAlmostEqual(sum(after_com.values()), sum(before_com.values()) + 1)
+        made = self.ds.stock_adjustments[adjustments:]
+        self.assertEqual(len(made), 2)  # one in each warehouse
+        for a in made:
+            self.assertEqual(a["AdjustmentReason"], "Transfer batches")
+            self.assertEqual([l["NewQuantity"] for l in a["Lines"]], [0])
+            self.assertEqual(sum(b["Quantity"] for b in a["Lines"][0]["BatchNumbers"]), 0)
+        page = self.c.get(f"/transfers/{number}").get_data(as_text=True)
+        self.assertIn(f"Batches moved: {later} × 1", page)
+        self.assertIn("swapped them back", page)
+
+    def test_a_transfer_of_the_first_expiring_batch_needs_no_correction(self):
+        first = sorted(((b["ExpiryDate"] or dt.date.max, b["Number"]) for b in self.ds.batches
+                        if b["ProductCode"] == "VSC-HG" and b["WarehouseCode"] == "GDN" and b["Quantity"] >= 1))[0][1]
+        adjustments = len(self.ds.stock_adjustments)
+        res = self._post("/transfers/new", source="GDN", destination="COM", product=["VSC-HG"], qty=["1"],
+                         line_guid=[""], line_comment=[""], batches=[json.dumps([[first, 1]])], then="complete")
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        self.assertEqual(self.ds.transfers[0]["TransferStatus"], "Completed")
+        self.assertEqual(len(self.ds.stock_adjustments), adjustments)
+        self.assertIn(f"Batches moved: {first} × 1", self.c.get(f"/transfers/{number}").get_data(as_text=True))
+        result = self.app.extensions["transfer_batches"].result(self.ds.transfers[0]["Guid"])
+        self.assertEqual(result["outcome"], "as chosen")
+
+    def test_receiving_adds_to_a_batch_or_makes_a_new_one(self):
+        res = self._post("/purchases/new", supplier="SUP-DAIRY", warehouse="GDN", order_date=TODAY.isoformat(), place="1",
+                         line_guid=[""], product=["CRM-HVY-HG"], qty=["5"], price=["9.5"])
+        number = res.headers["Location"].rsplit("/", 1)[1]
+        cream = self.reports.purchase_order(number)["lines"][0]["guid"]
+        there = next(b for b in self.ds.batches if b["ProductCode"] == "CRM-HVY-HG" and b["Quantity"] > 0 and b["ExpiryDate"])
+        page = self.c.get(f"/purchases/{number}/receive").get_data(as_text=True)
+        self.assertIn(f'<datalist id="batches-{cream}"><option value="{there["Number"]}">', page)
+        self.assertIn("New batch number", page)
+        self.assertIn("receive-batch-data", page)
+        twice = self.c.post(f"/purchases/{number}/receive", data={
+            f"qty-{cream}": "5", f"batch-{cream}": ["X", "X"], f"batch-qty-{cream}": ["2", "3"]})
+        self.assertIn("on two rows", twice.get_data(as_text=True))
+        had = there["Quantity"]
+        res = self.c.post(f"/purchases/{number}/receive", data={
+            f"qty-{cream}": "5", f"batch-{cream}": [there["Number"], "CRM-HVY-HG-261208"], f"batch-qty-{cream}": ["2", "3"],
+            f"batch-expiry-{cream}": ["", "2027-01-05"], "complete": "1"}, follow_redirects=True)
+        html = res.get_data(as_text=True)
+        self.assertIn("New batch made in Unleashed: CRM-HVY-HG-261208 (CRM-HVY-HG)", html)
+        same = [b for b in self.ds.batches if b["ProductCode"] == "CRM-HVY-HG" and b["Number"] == there["Number"]
+                and b["WarehouseCode"] == "GDN"]
+        self.assertTrue(same)
+        self.assertEqual(same[0]["ExpiryDate"], there["ExpiryDate"])  # its expiry kept, not blanked
+        new = next(b for b in self.ds.batches if b["Number"] == "CRM-HVY-HG-261208")
+        self.assertEqual((new["Quantity"], new["ExpiryDate"]), (3, dt.date(2027, 1, 5)))
 
     def test_a_parked_transfer_is_deleted(self):
         res = self._post("/transfers/new", source="GDN", destination="COM", product=["MILK-WHL-GAL"], qty=["1"],

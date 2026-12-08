@@ -25,7 +25,7 @@ further is sent.
 import datetime as dt
 import uuid
 
-from .client import UnleashedError, body_date
+from .client import UnleashedError, body_date, parse_date
 from .order_writes import TOLERANCE, OrderError, _get, money
 
 OPEN_TRANSFERS = ("Parked", "Placed")
@@ -246,6 +246,134 @@ def complete_transfer(client, guid):
         raise StockWriteError(f"Unleashed didn't complete {current.get('TransferOrderNumber')} "
                               f"(it's {_transfer_status(done).lower() or 'without a status'}).")
     return done
+
+
+TRANSFER_BATCH_REASON = "Transfer batches"
+
+
+def batch_levels(client, codes):
+    """{(warehouse, product code, batch number): (quantity, expiry)} in stock now, read from
+    Unleashed itself, for `codes`."""
+    client.clear_cache()
+    out = {}
+    for b in client.get_all("BatchNumbers", {}):
+        code = b.get("ProductCode") or (b.get("Product") or {}).get("ProductCode")
+        if code not in codes:
+            continue
+        w = b.get("WarehouseCode") or b.get("Warehouse")
+        w = w.get("WarehouseCode") if isinstance(w, dict) else w
+        number = b.get("Number") or b.get("BatchNumber")
+        qty, expiry = out.get((w, code, number), (0.0, None))
+        out[(w, code, number)] = (qty + float(b.get("Quantity") or 0), expiry or b.get("ExpiryDate"))
+    return out
+
+
+def complete_transfer_with_batches(client, guid, batches, tracked, adjust=None):
+    """Complete an open transfer moving the batches chosen in Core: `batches` {line guid:
+    [{"number", "qty"}]}, every line of a product in `tracked` (codes tracked by batch) given
+    batches adding up to its quantity, each with that much in the source warehouse.
+
+    Unleashed's API takes no batches on a transfer and picks them itself when it's completed. So
+    the batches are read before and after, and any it moved other than those chosen are put right
+    with a stock adjustment in each warehouse that changes no quantity or value, only which batch
+    it's in (`adjust`, default create_adjustment). Returns (the transfer as Unleashed holds it,
+    report {"outcome": "as chosen" | "corrected" | "differs" | "none", "moved": {code: [{"number",
+    "qty"}]} into the destination, "adjustments": [numbers], "note"})."""
+    adjust = adjust or create_adjustment
+    current = _get(client, "WarehouseStockTransfers", guid)
+    if current is None:
+        raise StockWriteError("That transfer isn't in Unleashed any more.")
+    number = current.get("TransferOrderNumber")
+    if _transfer_status(current) == "Completed":
+        return current, None
+    source = (current.get("SourceWarehouse") or {}).get("WarehouseCode")
+    destination = (current.get("DestinationWarehouse") or {}).get("WarehouseCode")
+    lines = [l for l in current.get("TransferDetails") or [] if (l.get("Product") or {}).get("ProductCode") in tracked]
+    if not lines:
+        return complete_transfer(client, guid), {"outcome": "none"}
+
+    wanted = {}  # product code -> {batch number: quantity}
+    for l in lines:
+        code, qty = (l.get("Product") or {}).get("ProductCode"), float(l.get("TransferQuantity") or 0)
+        chosen = (batches or {}).get(l.get("Guid")) or []
+        if not chosen:
+            raise StockWriteError(f"{code} is tracked by batch: choose the batches it moves (Edit) before completing "
+                                  f"{number}.")
+        if abs(sum(b["qty"] for b in chosen) - qty) > TOLERANCE:
+            raise StockWriteError(f"The batches chosen for {code} add up to {sum(b['qty'] for b in chosen):g}, not the "
+                                  f"{qty:g} it moves. Change them (Edit) before completing {number}.")
+        for b in chosen:
+            wanted.setdefault(code, {})
+            wanted[code][b["number"]] = wanted[code].get(b["number"], 0.0) + b["qty"]
+
+    codes = set(wanted)
+    before = batch_levels(client, codes)
+    short = [f"batch {n} of {code} ({before.get((source, code, n), (0.0,))[0]:g} there)"
+             for code, chosen in wanted.items() for n, q in chosen.items()
+             if before.get((source, code, n), (0.0,))[0] + TOLERANCE < q]
+    if short:
+        raise StockWriteError(f"{source} hasn't enough of {', '.join(short)} to complete {number}. Choose other "
+                              "batches (Edit).")
+
+    done = complete_transfer(client, guid)
+    after = batch_levels(client, codes)
+    report = {"outcome": "as chosen", "moved": {}, "adjustments": [], "note": None}
+
+    def moved_in(levels_after):
+        return {code: [{"number": n, "qty": round(levels_after.get((destination, code, n), (0.0,))[0]
+                                                  - before.get((destination, code, n), (0.0,))[0], 6)}
+                       for n in sorted({k[2] for k in set(before) | set(levels_after)
+                                        if k[0] == destination and k[1] == code})
+                       if abs(levels_after.get((destination, code, n), (0.0,))[0]
+                              - before.get((destination, code, n), (0.0,))[0]) > TOLERANCE]
+                for code in codes}
+
+    # What each warehouse's batches should have done, less what they did: the correction.
+    fixes = {}  # (warehouse, code) -> {batch number: change}
+    for code, chosen in wanted.items():
+        for warehouse, sign in ((source, -1), (destination, 1)):
+            keys = {k[2] for k in set(before) | set(after) if k[0] == warehouse and k[1] == code} | set(chosen)
+            for n in keys:
+                did = after.get((warehouse, code, n), (0.0,))[0] - before.get((warehouse, code, n), (0.0,))[0]
+                change = sign * chosen.get(n, 0.0) - did
+                if abs(change) > TOLERANCE:
+                    fixes.setdefault((warehouse, code), {})[n] = round(change, 6)
+    if not fixes:
+        report["moved"] = moved_in(after)
+        return done, report
+
+    off = [f"{code} in {w}" for (w, code), changes in fixes.items() if abs(sum(changes.values())) > TOLERANCE]
+    if off:
+        report.update(outcome="differs", moved=moved_in(after),
+                      note=f"Unleashed moved a different quantity of batches than the transfer ({', '.join(off)}), so "
+                           "they weren't put right automatically. Check the batches in Unleashed.")
+        return done, report
+
+    expiry = {(code, n): e for (w, code, n), (_, e) in list(before.items()) + list(after.items()) if e}
+    made = []
+    try:
+        for warehouse in (source, destination):
+            ours = {code: changes for (w, code), changes in fixes.items() if w == warehouse}
+            if not ours:
+                continue
+            adjustment = adjust(client, {
+                "warehouse": warehouse, "reason": TRANSFER_BATCH_REASON,
+                "lines": [{"product_code": code, "change": 0, "value_change": 0,
+                           "comments": f"{number}: the batches chosen in Core",
+                           "batches": [{"number": n, "change": c,
+                                        "expiry": parse_date(expiry.get((code, n))) if expiry.get((code, n)) else None}
+                                       for n, c in sorted(changes.items(), key=lambda x: x[1])]}
+                          for code, changes in ours.items()]})
+            made.append(adjustment.get("AdjustmentNumber"))
+            report.setdefault("made", []).append(adjustment)
+    except (StockWriteError, UnleashedError) as e:
+        report.update(outcome="differs", adjustments=made, moved=moved_in(batch_levels(client, codes)),
+                      note=f"Unleashed moved other batches than those chosen, and putting them right failed: {e}")
+        return done, report
+    report.update(outcome="corrected", adjustments=made, moved=moved_in(batch_levels(client, codes)),
+                  note="Unleashed moved other batches than those chosen; "
+                       f"{' and '.join(n for n in made if n)} swapped them back, changing no quantity or value.")
+    return done, report
 
 
 def delete_transfer(client, guid):

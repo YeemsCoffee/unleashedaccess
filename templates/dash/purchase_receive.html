@@ -1,6 +1,15 @@
 {% extends "dash/base.html" %}
 {% block title %}Receive {{ po.number }}{% endblock %}
 {% block content %}
+{% macro batch_row(l, number, qty, expiry) -%}
+  <div class="filters batch-row" data-order-batch>
+    <label>Batch <input name="batch-{{ l.guid }}" value="{{ number }}" maxlength="50" list="batches-{{ l.guid }}" data-receive-batch autocomplete="off"></label>
+    <button type="button" class="btn btn-quiet" data-new-batch>New batch number</button>
+    <label>Quantity <input class="qty-input" type="number" name="batch-qty-{{ l.guid }}" value="{{ qty }}" min="0" step="any"></label>
+    <label>Expires <input type="date" name="batch-expiry-{{ l.guid }}" value="{{ expiry or '' }}"></label>
+    <span class="small" data-batch-hint></span>
+  </div>
+{%- endmacro %}
 <div class="page-head">
   <h1>Receive purchase order {{ po.number }}</h1>
   <a href="{{ url_for('dash.purchase_detail', number=po.number) }}">← Back</a>
@@ -18,18 +27,12 @@
       <label>Arrived{% if l.stock_per_unit %} ({{ l.order_unit }}){% endif %} <input class="qty-input" type="number" name="qty-{{ l.guid }}" value="{{ l.typed }}" min="0" step="any" required></label>
     </div>
     {% if l.tracked %}
-    <div data-order-batches class="receive-batches">
-      <p class="muted small">Tracked by batch: the batch numbers and expiry of what arrived.</p>
-      {% for b in l.batches %}
-      <div class="filters batch-row" data-order-batch>
-        <label>Batch <input name="batch-{{ l.guid }}" value="{{ b.number }}" maxlength="50"></label>
-        <label>Quantity <input class="qty-input" type="number" name="batch-qty-{{ l.guid }}" value="{{ b.qty if b.qty else l.typed }}" min="0" step="any"></label>
-        <label>Expires <input type="date" name="batch-expiry-{{ l.guid }}" value="{{ b.expiry or '' }}"></label>
-      </div>{% endfor %}
-      <template data-order-batch-template><div class="filters batch-row" data-order-batch>
-        <label>Batch <input name="batch-{{ l.guid }}" maxlength="50"></label>
-        <label>Quantity <input class="qty-input" type="number" name="batch-qty-{{ l.guid }}" min="0" step="any"></label>
-        <label>Expires <input type="date" name="batch-expiry-{{ l.guid }}"></label></div></template>
+    <div data-order-batches class="receive-batches" data-product="{{ l.product_code }}">
+      <p class="muted small">Tracked by batch: the batch numbers and expiry of what arrived. A number that isn't in Unleashed yet
+        is made as a new batch when it's received. No number on the delivery? Use New batch number.</p>
+      <datalist id="batches-{{ l.guid }}">{% for b in known.get(l.product_code, []) %}<option value="{{ b.number }}">{{ b.qty|qty }} in stock{{ (', expires ' ~ b.expiry) if b.expiry }}</option>{% endfor %}</datalist>
+      {% for b in l.batches %}{{ batch_row(l, b.number, b.qty if b.qty else l.typed, b.expiry) }}{% endfor %}
+      <template data-order-batch-template>{{ batch_row(l, '', '', '') }}</template>
       <button type="button" class="btn btn-quiet" data-add-order-batch>+ Another batch</button>
     </div>
     {% endif %}
@@ -41,4 +44,5 @@
   <div class="run-actions"><button class="btn btn-primary" {{ 'disabled' if write_problem }}>Receive</button>
     <a class="btn" href="{{ url_for('dash.purchase_detail', number=po.number) }}">Cancel</a></div>
 </form>
+<script type="application/json" id="receive-batch-data">{{ {'known': known, 'today': today.strftime('%y%m%d')}|tojson }}</script>
 {% endblock %}

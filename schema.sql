@@ -522,6 +522,29 @@ CREATE TABLE IF NOT EXISTS vendor_reorder (
     updated_at    TEXT NOT NULL
 );
 
+-- The batches chosen for a warehouse transfer's lines. Unleashed's API takes none on a transfer
+-- (it dropped them in 2024), so Core keeps them, completes the transfer, and then puts right any
+-- batch Unleashed moved instead (transfer_batch_results: what moved, and any adjustment made).
+CREATE TABLE IF NOT EXISTS transfer_batches (
+    transfer_guid TEXT NOT NULL,
+    line_guid     TEXT NOT NULL,
+    product_code  TEXT NOT NULL,
+    batches       TEXT NOT NULL,
+    updated_by    TEXT,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (transfer_guid, line_guid)
+);
+
+CREATE TABLE IF NOT EXISTS transfer_batch_results (
+    transfer_guid TEXT PRIMARY KEY,
+    outcome       TEXT NOT NULL,
+    moved         TEXT,
+    adjustments   TEXT,
+    note          TEXT,
+    by_whom       TEXT,
+    at            TEXT NOT NULL
+);
+
 -- The trained store-order model (forecast_ml.py): its weights and its check against past orders,
 -- as JSON, with a mark of the orders it was trained on (it's trained again when there are more).
 CREATE TABLE IF NOT EXISTS forecast_models (

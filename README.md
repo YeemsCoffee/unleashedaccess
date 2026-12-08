@@ -93,7 +93,11 @@ user; Core's message says who did it) and keeps the shared copy up to date strai
   warehouse it's delivered to, dates, reference, products at their default purchase price,
   placed or parked. **Receive…** enters how much of each product arrived, with batch numbers
   and expiry dates for batch-tracked products, and can complete the order when everything
-  arrived; a part delivery is received and the order completed later.
+  arrived; a part delivery is received and the order completed later. The batch field lists
+  the product's batches already in stock: one picked adds to that batch (its expiry filled
+  in), and a number not in Unleashed yet is made as a new batch when it's received (said on
+  the page, and after). **New batch number** makes one when the delivery has none: the
+  product code and the date, e.g. `CRM-HVY-HG-261208` (`-2`, `-3` on if that's taken).
 - Unleashed leaves the arithmetic to the caller: line totals and tax are rounded to the cent
   as it checks them. Every change is read back before the next step: an order is completed
   or received only once Unleashed has kept its lines (and batches), and if it didn't, the
@@ -588,6 +592,15 @@ each warehouse holds is read from Unleashed itself when one is made, not from th
   or completed now. An open transfer can be edited, completed (the stock moves, at average
   cost) or deleted. The sync copies transfers too (all of them the first time, then what
   changed, as their API only filters by change date).
+- **Batches on transfers**: a product tracked by batch shows its batches under its line as
+  soon as it's picked, first expiring first from the "from" warehouse, to change or split,
+  as on a sales order; it can't be completed without them. Unleashed's API dropped batches
+  from transfers in 2024 (it picks them itself when one is completed), so Core keeps the
+  batches chosen (`transfer_batches`), reads the batches in both warehouses before and after
+  completing it, and if Unleashed moved others, swaps them back with a stock adjustment in
+  each warehouse ("Transfer batches") that changes no quantity or value, only the batch. The
+  transfer's page shows the batches moved; if Unleashed moved a different quantity than the
+  transfer, nothing is changed and the page says to check it.
 - **Stock counts** (+ Stock count): Unleashed's API only lists the counts made in Unleashed,
   so counts are kept in Core. Pick the warehouse and, if you like, one product group: each
   product gets a line (each batch, for a batch-tracked one) with what Unleashed says is

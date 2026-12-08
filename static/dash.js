@@ -749,6 +749,36 @@ function fromTemplate(id, values) {
 
 (function () {
   "use strict";
+  // Receiving: a batch number that's already in Unleashed adds to that batch (its expiry filled
+  // in); any other is a new batch. New batch number makes one: the product code and today's
+  // date (VSC-HG-261208), with -2, -3 on if that's taken.
+  var data = document.getElementById("receive-batch-data");
+  var info = data ? JSON.parse(data.textContent) : { known: {}, today: "" };
+  function existing(code, number) {
+    return (info.known[code] || []).filter(function (b) { return b.number === number; })[0];
+  }
+  function hint(box, row) {
+    var input = row.querySelector("[data-receive-batch]"), note = row.querySelector("[data-batch-hint]");
+    if (!input || !note) return;
+    var number = input.value.trim(), there = number ? existing(box.dataset.product, number) : null;
+    if (!number) { note.textContent = ""; return; }
+    if (there) {
+      note.textContent = "Adds to batch " + number + " (" + there.qty + " in stock).";
+      var expiry = row.querySelector('input[type="date"]');
+      if (expiry && !expiry.value && there.expiry) expiry.value = there.expiry;
+    } else {
+      note.textContent = "New batch: made in Unleashed when it's received.";
+    }
+  }
+  function fresh(box, row) {
+    var code = box.dataset.product || "BATCH", base = (code + "-" + info.today).slice(0, 46), taken = {};
+    var mine = row.querySelector("[data-receive-batch]");
+    (info.known[code] || []).forEach(function (b) { taken[b.number] = true; });
+    box.querySelectorAll("[data-receive-batch]").forEach(function (i) { if (i !== mine) taken[i.value.trim()] = true; });
+    var name = base, n = 1;
+    while (taken[name]) name = base + "-" + (++n);
+    return name;
+  }
   document.querySelectorAll("[data-order-batches]").forEach(function (box) {
     var add = box.querySelector("[data-add-order-batch]"), template = box.querySelector("[data-order-batch-template]");
     if (!add || !template) return;
@@ -759,6 +789,16 @@ function fromTemplate(id, values) {
       add.before(row);
       row.querySelector("input").focus();
     });
+    box.addEventListener("input", function (e) {
+      if (e.target.matches("[data-receive-batch]")) hint(box, e.target.closest("[data-order-batch]"));
+    });
+    box.addEventListener("click", function (e) {
+      if (!e.target.closest("[data-new-batch]")) return;
+      var row = e.target.closest("[data-order-batch]");
+      row.querySelector("[data-receive-batch]").value = fresh(box, row);
+      hint(box, row);
+    });
+    box.querySelectorAll("[data-order-batch]").forEach(function (row) { hint(box, row); });
   });
 })();
 
@@ -939,19 +979,18 @@ function fromTemplate(id, values) {
 /* A sales order's lines: a product tracked by batch shows its batches under it as soon as it's
    picked, the first expiring of what's in stock where the order ships from filled in for the
    quantity; they can be changed, split across batches, or added to. What's chosen goes in the
-   line's hidden "batches" field ([[number, quantity], ...]) and is saved with the order. */
+   line's hidden "batches" field ([[number, quantity], ...]) and is saved with the order. A
+   warehouse transfer's lines work the same way, from the warehouse it comes from. */
 (function () {
   "use strict";
-  var form = document.querySelector("[data-order-form]");
-  var stockData = document.getElementById("order-batch-data");
-  var productData = document.getElementById("order-product-data");
-  if (!form || !stockData || !productData) return;
-  var stock = JSON.parse(stockData.textContent), tracked = {}, byCode = {}, made = 0;
-  JSON.parse(productData.textContent).forEach(function (p) {
+  var made = 0;
+  function picker(form, stock, products, warehouse, where) {
+  var tracked = {}, byCode = {};
+  products.forEach(function (p) {
     byCode[(p.code || "").toLowerCase()] = p;
     if (p.batch) tracked[p.code] = true;
   });
-  var body = form.querySelector("[data-lines]"), warehouse = form.querySelector("[name=warehouse]");
+  var body = form.querySelector("[data-lines]");
   function num(v) { var x = parseFloat(v); return isNaN(x) ? 0 : x; }
   function plain(x) { return String(Math.round(x * 10000) / 10000); }
   function codeOf(row) {
@@ -1001,7 +1040,7 @@ function fromTemplate(id, values) {
     if (!qty) {
       note.textContent = "Enter the quantity, and its batches are filled in.";
     } else if (!have && !given) {
-      note.textContent = "No batches of this in stock where it ships from. Type the batch numbers if you know them.";
+      note.textContent = "No batches of this in stock " + where + ". Type the batch numbers if you know them.";
       note.classList.add("due-late");
     } else if (Math.abs(given - qty) > 1e-6) {
       note.textContent = "The batches add up to " + plain(given) + " of the " + plain(qty) + " on the line." +
@@ -1122,6 +1161,17 @@ function fromTemplate(id, values) {
     box.dataset.mine = kept.length ? "1" : "0";
     draw(row, kept.length ? kept : firstExpiring(code, num(row.querySelector("[name=qty]").value)));
   });
+  }
+  var json = function (el) { try { return el ? JSON.parse(el.textContent) : null; } catch (e) { return null; } };
+  var sales = document.querySelector("[data-order-form]");
+  var salesStock = json(document.getElementById("order-batch-data")), salesProducts = json(document.getElementById("order-product-data"));
+  if (sales && salesStock && salesProducts) picker(sales, salesStock, salesProducts, sales.querySelector("[name=warehouse]"), "where it ships from");
+  var transfer = document.querySelector("[data-batch-form]");
+  if (transfer) {
+    var transferStock = json(transfer.querySelector("[data-batch-stock]")), transferProducts = json(document.getElementById("stock-product-data"));
+    if (transferStock && transferProducts) picker(transfer, transferStock, transferProducts, transfer.querySelector("[name=source]"),
+                                                  "in the warehouse it comes from");
+  }
 })();
 
 /* A product's form: another unit row, and a new product's code suggested from its group (the

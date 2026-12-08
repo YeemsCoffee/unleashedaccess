@@ -1701,6 +1701,8 @@ def init_app(app):
     app.extensions["production_runs"] = ProductionRuns(db)
     from stock_counts import StockCounts
     app.extensions["stock_counts"] = StockCounts(db)
+    from transfer_batches import TransferBatches
+    app.extensions["transfer_batches"] = TransferBatches(db)
     from vendor_email import VendorEmails
     app.extensions["vendor_emails"] = VendorEmails(db)
     import order_pages  # noqa: F401 (adds making, changing, completing and receiving orders)

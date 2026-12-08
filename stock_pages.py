@@ -8,10 +8,10 @@ from flask import abort, current_app, flash, redirect, render_template, request,
 
 from dashboard import _csv, _csv_url, _ext, _person, _range_args, _round, _wants_csv, bp, reports
 import dashboard
-from order_pages import _blocked, _done, _number, _saved
+from order_pages import _batch_stock, _batches_typed, _blocked, _done, _number, _saved
 from stock_counts import CountError, differences
 from unleashed.client import UnleashedError
-from unleashed.stock_writes import (OPEN_TRANSFERS, StockWriteError, adjustment_reasons, complete_transfer,
+from unleashed.stock_writes import (OPEN_TRANSFERS, StockWriteError, adjustment_reasons, complete_transfer_with_batches,
                                     create_adjustment, create_transfer, delete_transfer, update_transfer)
 
 RECENT_DAYS = 2  # the Transactions page shows today and yesterday
@@ -337,14 +337,19 @@ def transfers():
                            done=r.transfers(start, end), start=start, end=end)
 
 
+def _tbatches():
+    return current_app.extensions["transfer_batches"]
+
+
 def _transfer_from(form, products):
     lines = []
-    for guid, typed, qty, note in zip_longest(form.getlist("line_guid"), form.getlist("product"), form.getlist("qty"),
-                                              form.getlist("line_comment"), fillvalue=""):
+    for guid, typed, qty, note, chosen in zip_longest(form.getlist("line_guid"), form.getlist("product"),
+                                                      form.getlist("qty"), form.getlist("line_comment"),
+                                                      form.getlist("batches"), fillvalue=""):
         if not (typed or "").strip() and not (qty or "").strip():
             continue
         lines.append({"guid": guid or None, "product_code": _code(typed, products), "qty": _number(qty) or 0,
-                      "comments": note})
+                      "comments": note, "batches": _batches_typed(chosen)})
     return {"source": form.get("source") or "", "destination": form.get("destination") or "",
             "comments": form.get("comments") or "", "lines": lines}
 
@@ -357,8 +362,9 @@ def _transfer_form(found=None, form=None, error=None, status=200):
         lines = [dict(l, qty=f"{l['qty']:g}" if l["qty"] else "") for l in t["lines"]]
     elif found:
         t = {"source": found["source"], "destination": found["destination"], "comments": found["comments"] or ""}
-        lines = [{"guid": l["guid"], "product_code": l["product_code"], "qty": f"{l['qty']:g}", "comments": l["comments"] or ""}
-                 for l in found["lines"]]
+        chosen = _tbatches().chosen(found["guid"])
+        lines = [{"guid": l["guid"], "product_code": l["product_code"], "qty": f"{l['qty']:g}", "comments": l["comments"] or "",
+                  "batches": chosen.get(l["guid"]) or []} for l in found["lines"]]
     else:
         others = [w.get("WarehouseCode") for w in warehouses if w.get("WarehouseCode") != default]
         t = {"source": request.args.get("from") or default, "destination": request.args.get("to") or (others[0] if others else ""),
@@ -367,7 +373,44 @@ def _transfer_form(found=None, form=None, error=None, status=200):
     lines += [{"guid": None, "product_code": "", "qty": "", "comments": ""}] * max(1, 3 - len(lines))
     return render_template("dash/transfer_form.html", found=found, t=t, lines=lines, error=error, products=products,
                            names={p["code"]: p["name"] for p in products}, warehouses=warehouses,
-                           levels=_stock_levels(warehouses), write_problem=_write_problem_text()), status
+                           levels=_stock_levels(warehouses), batch_stock=_batch_stock({"product_options": products}),
+                           write_problem=_write_problem_text()), status
+
+
+def _batch_problem(t, products, completing):
+    """Why the batches given on a transfer's lines can't be used, or None. Completing it, every
+    line of a product tracked by batch needs them."""
+    tracked = {p["code"] for p in products if p.get("batch")}
+    for l in t["lines"]:
+        if l["batches"] and l["product_code"] not in tracked:
+            return f"{l['product_code']} isn't tracked by batch in Unleashed, so it has no batches to choose."
+        if l["product_code"] in tracked and completing and not l["batches"]:
+            return f"{l['product_code']} is tracked by batch: choose the batches it moves."
+        given = sum(b["qty"] for b in l["batches"])
+        if l["batches"] and abs(given - (l["qty"] or 0)) > 1e-6:
+            return (f"The batches for {l['product_code']} add up to {given:g}, not the {l['qty']:g} it moves. Change a "
+                    "batch's quantity or the line's, so they match.")
+    return None
+
+
+def _keep_batches(made, lines):
+    """Keep the lines' batches against the transfer as Unleashed holds it (`made`): a kept line by
+    its guid, a new one by the next of Unleashed's lines with its product, in order."""
+    theirs = sorted(made.get("TransferDetails") or [], key=lambda l: l.get("LineNumber") or 0)
+    taken = {l["guid"] for l in lines if l.get("guid")}
+    spare = [l for l in theirs if l.get("Guid") not in taken]
+    keep = {}
+    for l in lines:
+        guid = l.get("guid")
+        if not guid:
+            match = next((x for x in spare if (x.get("Product") or {}).get("ProductCode") == l["product_code"]), None)
+            if match is None:
+                continue
+            spare.remove(match)
+            guid = match.get("Guid")
+        if l.get("batches"):
+            keep[guid] = (l["product_code"], l["batches"])
+    _tbatches().choose(made.get("Guid"), keep, _person())
 
 
 def _short(transfer):
@@ -393,6 +436,9 @@ def transfer_new():
         return _transfer_form(form=request.form, error=f"{', '.join(unknown)}: not a product that holds stock. Pick one "
                                                        "from the list as you type its code or name.", status=400)
     then = request.form.get("then") or "park"
+    problem = _batch_problem(t, products, completing=then == "complete")
+    if problem:
+        return _transfer_form(form=request.form, error=problem, status=400)
     if then == "complete":
         try:
             short = _short(t)
@@ -407,15 +453,10 @@ def transfer_new():
     except (StockWriteError, UnleashedError) as e:
         return _transfer_form(form=request.form, error=_failed(e), status=400)
     _saved("WarehouseStockTransfers", made)
+    _keep_batches(made, t["lines"])
     number = made.get("TransferOrderNumber")
     if then == "complete":
-        try:
-            made = complete_transfer(client, made["Guid"])
-        except (StockWriteError, UnleashedError) as e:
-            flash(f"Made transfer {number}, but it didn't complete: {_failed(e)} It's placed; complete it below.", "warn")
-            return redirect(url_for("dash.transfer_detail", number=number))
-        _saved("WarehouseStockTransfers", made)
-        _done("Made and completed transfer", number)
+        return _complete(made["Guid"], number, made_now=True)
     else:
         _done("Made transfer", number)
     return redirect(url_for("dash.transfer_detail", number=number))
@@ -437,8 +478,10 @@ def transfer_detail(number):
             short = _short(found)
         except UnleashedError:
             short = []
+    tracked = {p["code"] for p in _stock_products() if p.get("batch")}
     return render_template("dash/transfer_detail.html", t=found, short=short, open_statuses=OPEN_TRANSFERS,
-                           write_problem=_write_problem_text())
+                           chosen=_tbatches().chosen(found["guid"]), result=_tbatches().result(found["guid"]),
+                           tracked=tracked, write_problem=_write_problem_text())
 
 
 @bp.route("/transfers/<number>/edit", methods=["GET", "POST"])
@@ -460,26 +503,42 @@ def transfer_edit(number):
     if unknown:
         return _transfer_form(found, request.form, f"{', '.join(unknown)}: not a product that holds stock.", status=400)
     then = request.form.get("then") or "save"
+    problem = _batch_problem(t, products, completing=then == "complete")
+    if problem:
+        return _transfer_form(found, request.form, problem, status=400)
     client = _ext()["client"]
     try:
         made = update_transfer(client, found["guid"], t, place=True if then in ("place", "complete") else None)
     except (StockWriteError, UnleashedError) as e:
         return _transfer_form(found, request.form, _failed(e), status=400)
     _saved("WarehouseStockTransfers", made)
+    _keep_batches(made, t["lines"])
     if then == "complete":
         return _complete(found["guid"], number)
     _done("Saved transfer", number)
     return redirect(back)
 
 
-def _complete(guid, number):
+def _complete(guid, number, made_now=False):
+    """Complete the transfer, moving the batches chosen for it (transfer_batches)."""
+    tracked = {p["code"] for p in _stock_products() if p.get("batch")}
     try:
-        made = complete_transfer(_ext()["client"], guid)
+        made, report = complete_transfer_with_batches(_ext()["client"], guid, _tbatches().chosen(guid), tracked)
     except (StockWriteError, UnleashedError) as e:
-        flash(f"{number} didn't complete: {_failed(e)}", "warn")
+        flash((f"Made transfer {number}, but it didn't complete: " if made_now else f"{number} didn't complete: ")
+              + _failed(e) + (" Complete it below." if made_now else ""), "warn")
         return redirect(url_for("dash.transfer_detail", number=number))
     _saved("WarehouseStockTransfers", made)
-    _done("Completed transfer", number)
+    if report and report["outcome"] != "none":
+        _tbatches().record(guid, report, _person())
+        for adjustment in report.get("made") or []:  # those putting the batches right, in the copy straight away
+            _saved("StockAdjustments", adjustment)
+    if report and report["outcome"] == "differs":
+        flash(f"Completed transfer {number}, but its batches need a look: {report['note']}", "warn")
+    else:
+        _done("Made and completed transfer" if made_now else "Completed transfer", number)
+        if report and report["outcome"] == "corrected":
+            flash(report["note"], "ok")
     return redirect(url_for("dash.transfer_detail", number=number))
 
 
@@ -501,6 +560,7 @@ def transfer_delete(number):
     except (StockWriteError, UnleashedError) as e:
         flash(f"{number} wasn't deleted: {_failed(e)}", "warn")
         return redirect(url_for("dash.transfer_detail", number=number))
+    _tbatches().forget(found["guid"])
     if _ext().get("store") is not None:  # gone from the copy, whether Unleashed keeps it as deleted or not
         _ext()["store"].delete_document("WarehouseStockTransfers", found["guid"])
         _ext()["store_client"].clear_cache()
