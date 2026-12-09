@@ -176,7 +176,11 @@ class Reports:
         """Add each stock row's par levels from Unleashed and what to order: "par_min", "par_max"
         (None when not set), "par_by_warehouse" (when they're set per warehouse), "position" (on
         hand + on purchase orders - allocated to sales), "recommended" (None when nothing's needed),
-        "supplier_code"/"supplier_name" and "min_order" (the fewest the supplier sells)."""
+        "supplier_code"/"supplier_name" and "min_order" (the fewest the supplier sells).
+
+        A product with a purchase order in for it isn't low: "recommended" is None, and "on_order"
+        says it's coming ("still_short": how much more it would take to reach its levels, if the
+        order isn't enough)."""
         products = {p.get("ProductCode"): p for p in self.products()}
         for r in rows:
             p = products.get(r["product_code"]) or {}
@@ -184,11 +188,14 @@ class Reports:
             supplier = p.get("Supplier") or {}
             min_order = _first(supplier.get("MinimumOrderQuantity"), p.get("MinimumOrderQuantity"))
             position = (r["qty"] or 0) + (r["on_purchase"] or 0) - (r["allocated"] or 0)
+            recommended = recommended_order(position, low, high, min_order)
+            on_order = (r["on_purchase"] or 0) > 1e-9
             r.update({"par_min": low, "par_max": high, "par_by_warehouse": by_warehouse, "position": position,
                       "made": bool(p.get("IsAssembledProduct")),
                       "supplier_code": supplier.get("SupplierCode"), "supplier_name": supplier.get("SupplierName"),
-                      "min_order": min_order or None,
-                      "recommended": recommended_order(position, low, high, min_order)})
+                      "min_order": min_order or None, "on_order": on_order,
+                      "still_short": recommended if on_order else None,
+                      "recommended": None if on_order else recommended})
 
     def inventory_value(self, as_at=None, warehouse=None):
         return self.stock_on_hand(as_at=as_at, warehouse=warehouse)["total_value"]

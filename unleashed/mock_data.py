@@ -203,7 +203,12 @@ class MockDataset:
         return qtys[i - 1], vals[i - 1]
 
     def on_order(self, product_code):
-        return self._on_order[product_code]
+        """On purchase, as Unleashed's StockOnHand says: the simulated orders still to come, and
+        what's still to arrive on orders placed through the API (in stock units)."""
+        placed = sum(max(0.0, (l["OrderQuantity"] - (l.get("Received") or 0)) * (l.get("Rate") or 1))
+                     for po in self.purchase_orders if po.get("FromApi") and po["OrderStatus"] in ("Placed", "Receipted")
+                     for l in po["Lines"] if l["ProductCode"] == product_code)
+        return self._on_order[product_code] + placed
 
     def active_boms(self):
         return [b for b in self.boms if not b["Obsolete"]]
@@ -465,7 +470,8 @@ class MockDataset:
                 rate = line.get("Rate") or 1  # the line is in its purchasing unit: stock moves in stock units
                 self._move(self.today, "Purchase", po["OrderNumber"], po["SupplierCode"], code, new * rate,
                            new * line["UnitPrice"], po.get("WarehouseCode"))
-                self._on_order[code] -= new * rate
+                if not po.get("FromApi"):  # one placed through the API counts what's still to arrive itself
+                    self._on_order[code] -= new * rate
                 for b in line.get("PendingBatchNumbers") or []:
                     self._add_batch(code, po.get("WarehouseCode") or "GDN", b["Number"], b["Quantity"],
                                     b.get("ExpiryDate"))

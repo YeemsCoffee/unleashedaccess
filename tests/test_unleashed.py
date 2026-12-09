@@ -1131,6 +1131,28 @@ class OrderPageTests(unittest.TestCase):
         past = self.c.get(f"/stock-on-hand?as_at={TODAY.replace(day=1).isoformat()}").get_data(as_text=True)
         self.assertNotIn("Par min", past)
 
+    def test_a_low_product_with_a_purchase_order_in_isnt_low(self):
+        self.ds.count_stock(TODAY, {"MILK-WHL-GAL": 2})
+        self.app.extensions["unleashed"]["syncer"].sync()
+        milk = next(r for r in self.reports.stock_on_hand()["rows"] if r["product_code"] == "MILK-WHL-GAL")
+        self.assertTrue(milk["recommended"])
+        self.assertFalse(milk["on_order"])
+        # A purchase order goes in for some of it (not enough to reach its levels).
+        self._post("/purchases/new", supplier="SUP-DAIRY", warehouse="GDN", order_date=TODAY.isoformat(), place="1",
+                   line_guid=[""], product=["MILK-WHL-GAL"], qty=["1"], price=["4.2"])
+        self.app.extensions["unleashed"]["syncer"].sync()
+        milk = next(r for r in self.reports.stock_on_hand()["rows"] if r["product_code"] == "MILK-WHL-GAL")
+        self.assertTrue(milk["on_order"])
+        self.assertIsNone(milk["recommended"])
+        self.assertTrue(milk["still_short"])
+        page = self.c.get("/stock-on-hand").get_data(as_text=True)
+        row = re.search(r'<tr class="([^"]*)">\s*<td><a href="[^"]*">MILK-WHL-GAL</a>', page)
+        self.assertNotIn("row-warn", row.group(1))
+        self.assertIn("On order", page)
+        self.assertIn("low but on a purchase order", page)
+        self.assertNotIn("MILK-WHL-GAL", self.c.get("/stock-on-hand?to_order=1").get_data(as_text=True))
+        self.assertNotIn("MILK-WHL-GAL", self.c.get("/attention").get_data(as_text=True))
+
     def test_a_purchase_order_is_drafted_from_what_to_order(self):
         """Stock on hand's recommended orders become a draft purchase order for each supplier."""
         self.ds.count_stock(TODAY, {"MILK-WHL-GAL": 2, "MILK-OAT-QT": 1})

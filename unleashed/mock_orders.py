@@ -345,7 +345,8 @@ def register(app, ds, serialize_so, serialize_po, body_date, ms_date_in):
               "OrderDate": body_date(b.get("OrderDate")) or ds.today, "RequiredDate": body_date(b.get("DeliveryDate")),
               "ReceivedDate": None, "CompletedDate": None, "OrderStatus": status, "SupplierCode": supplier,
               "WarehouseCode": warehouse, "Tax": {"TaxCode": tax[0], "TaxRate": tax[1]}, "Comments": b.get("Comments"),
-              "SupplierRef": b.get("SupplierRef"), "Freight": 0.0, "Lines": [], "Modified": dt.date.today()}
+              "SupplierRef": b.get("SupplierRef"), "Freight": 0.0, "Lines": [], "Modified": dt.date.today(),
+              "FromApi": True}
         for given in lines:
             if given.get("LineNumber") is None:
                 return _error("LineNumber is required")

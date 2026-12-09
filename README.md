@@ -174,6 +174,11 @@ much to **order**.
   stock and par levels behind it. Nothing is sent until the order is checked and made.
 - A past date (As at) has no par columns: the levels and what's on order are today's.
 
+A product with a purchase order in for it isn't counted as low: it isn't highlighted, isn't in
+"Show only what to order", the draft purchase orders, Needs attention or the morning email, and
+its Order column says **On order** (with how many more it would take to reach its levels, if the
+order isn't enough). The banner says how many low products are on order.
+
 ## Needs attention
 
 **Needs attention** (in the header, for everyone signed in) lists what needs doing today, in the

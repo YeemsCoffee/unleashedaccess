@@ -943,6 +943,9 @@ def stock_on_hand():
     # Only what's at or below its minimum: what to order now (not for a past date).
     to_order = bool(request.args.get("to_order")) and not as_at
     needed = [x for x in soh["rows"] if x.get("recommended")]
+    # Low, but a purchase order is in for it: not counted as low.
+    coming = [x for x in soh["rows"] if x.get("on_order") and (x.get("still_short") or (x["qty"] or 0) <= 0 or (
+        x.get("par_min") is not None and (x["qty"] or 0) <= x["par_min"]))]
     if to_order:
         soh = dict(soh, rows=needed, total_qty=sum(x["qty"] for x in needed),
                    total_value=sum(x["value"] for x in needed))
@@ -968,7 +971,7 @@ def stock_on_hand():
     return render_template("dash/stock_on_hand.html", soh=soh, val=val, groups=r.product_groups(),
                            group=group, as_at=as_at, csv_url=_csv_url(), to_order=to_order,
                            order_from=_order_from(needed),
-                           needed=len(needed), has_par=any(x.get("par_min") is not None or x.get("par_max") is not None
+                           needed=len(needed), coming=len(coming), has_par=any(x.get("par_min") is not None or x.get("par_max") is not None
                                                            for x in soh["rows"]) or bool(needed))
 
 
